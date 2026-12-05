@@ -458,7 +458,10 @@ This repository is public. The rules below apply to every change:
   [Deploying](#deploying-owner-only)).
 - **Every pull request is scanned for secrets and PII before it opens.** The author runs the scan on
   the diff (for example `gitleaks` and `secretlint`, plus a grep for token shapes and real figures)
-  and records the result in the pull request body. CI does not run this scan yet.
+  and records the result in the pull request body. CI repeats the scan on every pull request and
+  every push to `main` (`.github/workflows/gitleaks.yml`: gitleaks v8.30.1, digest-verified, over
+  every commit, findings redacted in the log, any finding fails the job), alongside GitHub's secret
+  scanning and push protection.
 
 ## Licence
 
