@@ -335,7 +335,7 @@ Never forward the port, open a tunnel or reuse a password from another service.
    on each tile. Missing sources can leave partial results. An unreadable directory produces
    no data. Never publish, copy or commit a data-bearing `apps/web/.next/` build.
 4. Once login works, set `WATCHMAN_LAN_HOST` to the Mac's private LAN IPv4 address and
-   run `npm run lan:start` again. Reserve that address on your network. Use
+   run `npm run lan:start` again. The same login still protects 127.0.0.1 on that port. Reserve that address on your network. Use
    `npm run lan:status` to find the Mac's `.local` name. From a phone and laptop on
    the same Wi-Fi, visit `http://<LocalHostName>.local:4777/` or use the private IP.
    Check the password prompt and all four tiles. Repeat after reboot and sign-in.

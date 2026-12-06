@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import { Server, type IncomingMessage, type ServerResponse } from 'node:http';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -301,6 +301,59 @@ describe('createLanRequestHandler', () => {
 });
 
 describe('createLanServer fail-closed bind guard', () => {
+  it.each([false, true])(
+    'shares authentication with loopback and rolls back a busy port (busy %s)',
+    async (busy) => {
+      // Simulate the LAN address without opening a network interface in CI.
+      const actualAddress = Server.prototype.address;
+      const address = vi.spyOn(Server.prototype, 'address').mockImplementationOnce(function (
+        this: Server,
+      ) {
+        const info = actualAddress.call(this);
+        if (!info || typeof info === 'string') throw new Error('expected TCP listener');
+        return { ...info, address: '192.168.1.23', port: busy ? info.port : 0 };
+      });
+      const listen = vi.spyOn(Server.prototype, 'listen');
+      try {
+        const start = createLanServer({
+          host: '127.0.0.1',
+          port: 0,
+          user: 'watchman',
+          password: testPassword,
+          lockedOnLoopback: true,
+          prepareHandler: async () => (_req, res) => {
+            res.end('ok');
+          },
+        });
+        if (busy) {
+          await expect(start).rejects.toMatchObject({ code: 'EADDRINUSE' });
+          expect((listen.mock.instances[0] as Server).listening).toBe(false);
+          return;
+        }
+        const running = await start;
+        const local = listen.mock.instances[1] as Server;
+        try {
+          const info = local.address();
+          if (!info || typeof info === 'string') throw new Error('expected loopback');
+          expect(info.address).toBe('127.0.0.1');
+          const url = `http://127.0.0.1:${info.port}/`;
+          expect((await fetch(url)).status).toBe(401);
+          const response = await fetch(url, {
+            headers: { authorization: basicHeader('watchman', testPassword) },
+          });
+          expect(await response.text()).toBe('ok');
+        } finally {
+          await running.close();
+        }
+        expect(local.listening).toBe(false);
+        expect((listen.mock.instances[0] as Server).listening).toBe(false);
+      } finally {
+        address.mockRestore();
+        listen.mockRestore();
+      }
+    },
+  );
+
   it('refuses to start on a non-loopback host when password is invalid and lockedOnLoopback is false', async () => {
     const prepare = vi.fn();
     const cfg: LanServerConfig = {

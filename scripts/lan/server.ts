@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { isIPv4, type AddressInfo } from 'node:net';
 import { createBasicAuthVerifier, validateCredential } from './auth.ts';
 import { isAllowedLanClient, isLoopbackHost, normalizeClientIp } from './network.ts';
 import { createAuthRateLimiter, type RateLimiterOptions } from './rate-limit.ts';
@@ -292,37 +292,54 @@ export async function createLanServer(config: LanServerConfig): Promise<RunningL
     log,
   });
 
-  const server = createServer((req, res) => {
-    Promise.resolve(handler(req, res)).catch(() => {
-      if (!res.headersSent) {
-        sendPlain(res, 500, 'Internal server error.\n');
-      } else {
-        res.end();
-      }
+  const makeServer = () =>
+    createServer((req, res) => {
+      Promise.resolve(handler(req, res)).catch(() => {
+        if (!res.headersSent) {
+          sendPlain(res, 500, 'Internal server error.\n');
+        } else {
+          res.end();
+        }
+      });
     });
-  });
 
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(config.port, bindHost, () => {
-      server.removeListener('error', reject);
-      resolve();
+  const listen = (server: Server, host: string, port: number) =>
+    new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, host, () => {
+        server.removeListener('error', reject);
+        resolve();
+      });
     });
-  });
+  const closeServer = (server: Server) =>
+    new Promise<void>((resolve, reject) => {
+      server.close((err) => (err ? reject(err) : resolve()));
+    });
 
-  const addr = server.address() as AddressInfo;
-  const boundPort = addr.port;
-  const boundHost = addr.address;
+  const server = makeServer();
+  await listen(server, bindHost, config.port);
+  const { port: boundPort, address: boundHost } = server.address() as AddressInfo;
+  const listeners = [server];
+  // An explicit private IPv4 bind does not cover localhost. Share the same auth
+  // handler and rate limiter without opening a wildcard listener.
+  if (!locked && isIPv4(boundHost) && !isLoopbackHost(boundHost) && isAllowedLanClient(boundHost)) {
+    const local = makeServer();
+    try {
+      await listen(local, '127.0.0.1', boundPort);
+      listeners.push(local);
+    } catch (error) {
+      await closeServer(server);
+      throw error;
+    }
+  }
   log(`lan: listening on ${boundHost}:${boundPort} (${locked ? 'locked' : 'authenticated'})`);
-
   return {
     server,
     locked,
     boundHost,
     boundPort,
-    close: () =>
-      new Promise<void>((resolve, reject) => {
-        server.close((err) => (err ? reject(err) : resolve()));
-      }),
+    close: async () => {
+      await Promise.all(listeners.map(closeServer));
+    },
   };
 }
