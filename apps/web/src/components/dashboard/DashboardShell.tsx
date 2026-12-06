@@ -41,7 +41,7 @@ export function DashboardShell({
     <PageShell
       header={
         <PivotHeader
-          eyebrow="watchman"
+          eyebrow="Almighty"
           title={title}
           navLabel="Dashboard views"
           items={VIEWS.map((v) => ({

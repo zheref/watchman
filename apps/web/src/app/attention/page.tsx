@@ -17,7 +17,7 @@ import { attentionDetail } from '@/lib/details';
 import { getDashboardData } from '@/server/dashboard';
 
 export const metadata: Metadata = {
-  title: 'Attention · Watchman',
+  title: 'Attention · Almighty',
   description: 'Everything waiting on your yes, ranked by value and urgency.',
 };
 

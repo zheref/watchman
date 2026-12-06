@@ -19,7 +19,7 @@ const openSans = Open_Sans({
 });
 
 export const metadata: Metadata = {
-  title: 'Watchman',
+  title: 'Almighty',
   description: 'A read-only executive dashboard: attention, flow, spend and metrics at a glance.',
 };
 

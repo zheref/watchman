@@ -5,7 +5,7 @@ import { homeTiles } from '@/components/dashboard/home-tiles';
 import { getDashboardData } from '@/server/dashboard';
 
 export const metadata: Metadata = {
-  title: 'Watchman',
+  title: 'Almighty',
   description: 'What needs your yes, how work flows, what AI costs and how quality trends.',
 };
 

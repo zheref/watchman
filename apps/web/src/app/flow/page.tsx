@@ -18,7 +18,7 @@ import { plural } from '@/lib/tiles';
 import { getDashboardData } from '@/server/dashboard';
 
 export const metadata: Metadata = {
-  title: 'Flow · Watchman',
+  title: 'Flow · Almighty',
   description:
     'Open work per project, throughput this week against last, stale items and the board.',
 };

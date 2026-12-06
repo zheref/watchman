@@ -1,5 +1,7 @@
 # Watchman
 
+The product is called Almighty (codename Watchman).
+
 Watchman is a personal, single-user executive dashboard. It answers one question quickly:
 _what needs my attention right now, and how is everything else going?_ It is **read-only** by
 design: it shows state and links out to wherever an item can be acted on, but it never approves,
