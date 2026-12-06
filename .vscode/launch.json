@@ -1,0 +1,17 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Watchman LAN (loopback only)",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/lan/serve.ts",
+      "args": ["--locked-loopback"],
+      "env": {
+        "WATCHMAN_LAN_HOST": "127.0.0.1",
+        "NODE_ENV": "production",
+        "NEXT_TELEMETRY_DISABLED": "1"
+      }
+    }
+  ]
+}

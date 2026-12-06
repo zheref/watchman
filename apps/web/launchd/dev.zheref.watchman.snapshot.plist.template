@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.zheref.watchman.snapshot</string>
+
+  <!-- Optional template (NOT auto-installed by npm run lan:install).
+       Runs `npm run snapshot` periodically for adapters that need no credentials in the repo
+       (the GitHub adapter uses the signed-in `gh` CLI; manual export JSON files are read from
+       __SNAPSHOT_DIR__ if present). Replace all __PLACEHOLDERS__ before bootstrapping. -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>__NPM__</string>
+    <string>run</string>
+    <string>snapshot</string>
+    <string>--</string>
+    <string>--out</string>
+    <string>__SNAPSHOT_DIR__</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>__REPO_ROOT__</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>__HOME__</string>
+    <key>PATH</key>
+    <string>__PATH__</string>
+  </dict>
+
+  <key>StartInterval</key>
+  <integer>1800</integer>
+
+  <key>RunAtLoad</key>
+  <false/>
+
+  <key>StandardOutPath</key>
+  <string>/dev/null</string>
+
+  <key>StandardErrorPath</key>
+  <string>/dev/null</string>
+</dict>
+</plist>

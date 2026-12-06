@@ -1,0 +1,41 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Watchman lan:install",
+      "type": "npm",
+      "script": "lan:install",
+      "problemMatcher": []
+    },
+    {
+      "label": "Watchman lan:start",
+      "type": "npm",
+      "script": "lan:start",
+      "problemMatcher": []
+    },
+    {
+      "label": "Watchman lan:stop",
+      "type": "npm",
+      "script": "lan:stop",
+      "problemMatcher": []
+    },
+    {
+      "label": "Watchman lan:status",
+      "type": "npm",
+      "script": "lan:status",
+      "problemMatcher": []
+    },
+    {
+      "label": "Watchman lan:logs",
+      "type": "npm",
+      "script": "lan:logs",
+      "problemMatcher": []
+    },
+    {
+      "label": "Watchman lan:update",
+      "type": "npm",
+      "script": "lan:update",
+      "problemMatcher": []
+    }
+  ]
+}

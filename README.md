@@ -314,6 +314,41 @@ figures in `apps/web/.next/`, which is git-ignored and never committed — and *
 build made with the variable set** (for example with `vercel deploy --prebuilt`): it would ship
 those figures. Deploys build from source, without the variable.
 
+## Running on your LAN
+
+Use a stable checkout on a Mac with Node 24, npm 11 and a signed-in GitHub CLI.
+The LAN wrapper protects the entire dashboard, including assets, with HTTP Basic authentication.
+Use only a trusted private network. HTTP does not encrypt credentials or figures.
+Never forward the port, open a tunnel or reuse a password from another service.
+
+1. Run `npm ci` and `npm run lan:install`. The installer builds the web app if needed,
+   creates an owner-only `~/.config/watchman/lan.env` without overwriting an existing file,
+   and loads a user LaunchAgent. With a placeholder password, only loopback answers on
+   port **4777** and returns 503. Keep the checkout in place while the agent uses it.
+2. Edit that file locally. Keep mode `0600`, set a unique `WATCHMAN_LAN_PASSWORD` of at least
+   12 characters and keep `WATCHMAN_LAN_HOST=127.0.0.1` for the first test. The default
+   username is `watchman`. Run `npm run lan:start`. Visit `http://127.0.0.1:4777/` in a
+   private window. Cancelling the login must reveal no data.
+3. Place available manual exports (`handoff-board.json`, `ai-services.json`, `cloud-runs.json`,
+   `ai-surfaces-spend.json`) in the external snapshot directory. Refresh after each export
+   with `npm run snapshot -- --out "$HOME/WatchmanData/snapshots"`. If you change that
+   directory, also set `WATCHMAN_SNAPSHOT_DIR` in the env file. Check the source and time
+   on each tile. Missing sources can leave partial results. An unreadable directory produces
+   no data. Never publish, copy or commit a data-bearing `apps/web/.next/` build.
+4. Once login works, set `WATCHMAN_LAN_HOST` to the Mac's private LAN IPv4 address and
+   run `npm run lan:start` again. Reserve that address on your network. Use
+   `npm run lan:status` to find the Mac's `.local` name. From a phone and laptop on
+   the same Wi-Fi, visit `http://<LocalHostName>.local:4777/` or use the private IP.
+   Check the password prompt and all four tiles. Repeat after reboot and sign-in.
+
+The LaunchAgent uses RunAtLoad and KeepAlive. It restarts after a crash and at user login
+after reboot. It cannot serve before login or while the Mac sleeps. Use `npm run lan:logs`
+for diagnostics and `npm run lan:stop` to unload it. From a clean tracking branch,
+`npm run lan:update` fast-forwards, refreshes dependencies if the lockfile changed,
+rebuilds and restarts a loaded service. Reinstall from the permanent checkout before
+retiring a worktree. VS Code and Zed expose these tasks. Stop the agent before launching
+the VS Code loopback debugger on the same port.
+
 ## The MCP server
 
 `packages/mcp` lets agents read the dashboard's four views through the

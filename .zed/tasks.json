@@ -1,0 +1,38 @@
+[
+  {
+    "label": "Watchman lan:install",
+    "command": "npm",
+    "args": ["run", "lan:install"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "Watchman lan:start",
+    "command": "npm",
+    "args": ["run", "lan:start"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "Watchman lan:stop",
+    "command": "npm",
+    "args": ["run", "lan:stop"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "Watchman lan:status",
+    "command": "npm",
+    "args": ["run", "lan:status"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "Watchman lan:logs",
+    "command": "npm",
+    "args": ["run", "lan:logs"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "Watchman lan:update",
+    "command": "npm",
+    "args": ["run", "lan:update"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  }
+]

@@ -5,7 +5,7 @@ import { defineConfig } from 'vitest/config';
 // coverage report (nen shu coverage). Both paths are git-ignored.
 export default defineConfig({
   test: {
-    projects: ['packages/*', 'apps/web', 'apps/mobile', 'artifacts'],
+    projects: ['packages/*', 'apps/web', 'apps/mobile', 'artifacts', 'scripts/lan'],
     reporters: ['default', ['junit', { outputFile: '.nen/test-results/vitest.xml' }]],
     coverage: {
       enabled: true,
@@ -16,6 +16,7 @@ export default defineConfig({
         'apps/web/src/**/*.{ts,tsx}',
         'apps/mobile/src/**/*.{ts,tsx}',
         'artifacts/*.tsx',
+        'scripts/lan/**/*.ts',
       ],
       // Barrels only re-export and test helpers are not product code; any other index.ts that
       // carries logic stays measured.
@@ -23,6 +24,7 @@ export default defineConfig({
         '**/*.test.{ts,tsx}',
         '**/*.d.ts',
         '**/src/test/**',
+        'scripts/lan/vitest.config.ts',
         'packages/core/src/index.ts',
         'packages/mcp/src/index.ts',
         'packages/ui/src/index.ts',
