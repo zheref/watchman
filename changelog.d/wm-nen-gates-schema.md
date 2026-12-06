@@ -1,0 +1,1 @@
+- Declared the nen.gates/v1 schema so Nen 1.0 can read the existing pull request review policy.
