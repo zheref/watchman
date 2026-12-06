@@ -15,7 +15,7 @@ import { metricsDetail, type MetricCellView } from '@/lib/details';
 import { getDashboardData } from '@/server/dashboard';
 
 export const metadata: Metadata = {
-  title: 'Metrics · Watchman',
+  title: 'Metrics · Almighty',
   description: 'The sixteen merge-priority metrics per project, with their trends.',
 };
 

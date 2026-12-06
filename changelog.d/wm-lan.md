@@ -1,0 +1,1 @@
+- Added a password-protected macOS LAN dashboard with a loopback default, LaunchAgent controls, external snapshot refresh and VS Code and Zed tasks.

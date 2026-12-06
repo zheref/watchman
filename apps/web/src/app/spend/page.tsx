@@ -17,7 +17,7 @@ import { plural } from '@/lib/tiles';
 import { getDashboardData } from '@/server/dashboard';
 
 export const metadata: Metadata = {
-  title: 'Spend · Watchman',
+  title: 'Spend · Almighty',
   description: 'Quota used against each weekly reset, and the month’s cost in USD and COP.',
 };
 

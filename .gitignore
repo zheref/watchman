@@ -71,3 +71,6 @@ yarn-error.log*
 .nen/
 # nen/workflow.json's reports.dir -- generated reports, never committed.
 Reports/
+
+# Local Antigravity session settings stay on this machine.
+.agy-session-settings.json

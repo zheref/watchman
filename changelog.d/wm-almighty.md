@@ -1,0 +1,1 @@
+- **Almighty**: the product is called Almighty. The web dashboard's document titles and header wordmark say Almighty; Watchman stays the codename for the repository, `@watchman/*` packages, `WATCHMAN_*` environment variables, launchd labels and code.

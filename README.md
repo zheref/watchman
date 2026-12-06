@@ -1,5 +1,7 @@
 # Watchman
 
+The product is called Almighty (codename Watchman).
+
 Watchman is a personal, single-user executive dashboard. It answers one question quickly:
 _what needs my attention right now, and how is everything else going?_ It is **read-only** by
 design: it shows state and links out to wherever an item can be acted on, but it never approves,
@@ -270,13 +272,10 @@ control anywhere.
   committed synthetic fixture `full.json` when the variable is unset. A newest file that is
   half-written or invalid is passed over for the one before it, with a notice; a configured
   directory that cannot be read shows every tile as "no data" with the reason, never the fixture.
-- **Freshness.** The read is cached with `use cache` and `cacheLife` (revalidate 15 minutes,
-  expire 1 hour; the build output lists each route at `Revalidate 15m, Expire 1h`): a request
-  after 15 minutes is served the cached read while a fresh one renders, and nothing over an hour
-  old is ever served. An open page reloads itself after 20 minutes, once the tab is hidden or the
-  reader has been idle for 2 minutes (it never reloads under someone reading or typing), so what is
-  on screen stays under an hour old. The page's "refreshed" stamp says when its read happened;
-  the data's own as-of time says how old the snapshot is.
+- **Freshness.** Dashboard routes read the latest snapshot on each request. Next.js waits for
+  a live request before reading the file, so the build never embeds private tile values.
+  An open page refreshes after 20 minutes once hidden or idle for two minutes.
+  The refreshed time describes the read. The as-of time describes the source.
 - **Nothing reaches a browser that names the data's location.** `npm run build` ends with
   `scripts/check-client-bundle.mjs`, a tripwire over the build output: it fails if the client
   bundle names the variable, Node's file system or the loader's error text, or (when the build
@@ -313,6 +312,41 @@ not widen that with `-H 0.0.0.0` while real data is loaded. The prerendered page
 figures in `apps/web/.next/`, which is git-ignored and never committed — and **never deploy a
 build made with the variable set** (for example with `vercel deploy --prebuilt`): it would ship
 those figures. Deploys build from source, without the variable.
+
+## Running on your LAN
+
+Use a stable checkout on a Mac with Node 24, npm 11 and a signed-in GitHub CLI.
+The LAN wrapper protects the entire dashboard, including assets, with HTTP Basic authentication.
+Use only a trusted private network. HTTP does not encrypt credentials or figures.
+Never forward the port, open a tunnel or reuse a password from another service.
+
+1. Run `npm ci` and `npm run lan:install`. The installer builds the web app if needed,
+   creates an owner-only `~/.config/watchman/lan.env` without overwriting an existing file,
+   and loads a user LaunchAgent. With a placeholder password, only loopback answers on
+   port **4777** and returns 503. Keep the checkout in place while the agent uses it.
+2. Edit that file locally. Keep mode `0600`, set a unique `WATCHMAN_LAN_PASSWORD` of at least
+   12 characters and keep `WATCHMAN_LAN_HOST=127.0.0.1` for the first test. The default
+   username is `watchman`. Run `npm run lan:start`. Visit `http://127.0.0.1:4777/` in a
+   private window. Cancelling the login must reveal no data.
+3. Place available manual exports (`handoff-board.json`, `ai-services.json`, `cloud-runs.json`,
+   `ai-surfaces-spend.json`) in the external snapshot directory. Refresh after each export
+   with `npm run snapshot -- --out "$HOME/WatchmanData/snapshots"`. If you change that
+   directory, also set `WATCHMAN_SNAPSHOT_DIR` in the env file. Check the source and time
+   on each tile. Missing sources can leave partial results. An unreadable directory produces
+   no data. Never publish, copy or commit a data-bearing `apps/web/.next/` build.
+4. Once login works, set `WATCHMAN_LAN_HOST` to the Mac's private LAN IPv4 address and
+   run `npm run lan:start` again. The same login still protects 127.0.0.1 on that port. Reserve that address on your network. Use
+   `npm run lan:status` to find the Mac's `.local` name. From a phone and laptop on
+   the same Wi-Fi, visit `http://<LocalHostName>.local:4777/` or use the private IP.
+   Check the password prompt and all four tiles. Repeat after reboot and sign-in.
+
+The LaunchAgent uses RunAtLoad and KeepAlive. It restarts after a crash and at user login
+after reboot. It cannot serve before login or while the Mac sleeps. Use `npm run lan:logs`
+for diagnostics and `npm run lan:stop` to unload it. From a clean tracking branch,
+`npm run lan:update` fast-forwards, refreshes dependencies if the lockfile changed,
+rebuilds and restarts a loaded service. Reinstall from the permanent checkout before
+retiring a worktree. VS Code and Zed expose these tasks. Stop the agent before launching
+the VS Code loopback debugger on the same port.
 
 ## The MCP server
 

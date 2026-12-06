@@ -2,8 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   IDLE_MS,
   PAGE_REFRESH_MS,
-  SERVER_EXPIRE_SECONDS,
-  SERVER_REVALIDATE_SECONDS,
   refreshBootScript,
   scheduleRefresh,
   type RefreshHost,
@@ -32,10 +30,7 @@ afterEach(() => vi.useRealTimers());
 
 describe('the open-page refresh', () => {
   it('keeps what is on screen under an hour old', () => {
-    // Served at most revalidate + refresh old, and replaced after another refresh period.
-    expect(SERVER_REVALIDATE_SECONDS * 1000 + 2 * PAGE_REFRESH_MS).toBeLessThan(60 * MINUTE);
-    expect(SERVER_EXPIRE_SECONDS).toBeLessThanOrEqual(3600);
-    expect(SERVER_EXPIRE_SECONDS).toBeGreaterThan(SERVER_REVALIDATE_SECONDS);
+    expect(PAGE_REFRESH_MS).toBeLessThan(60 * MINUTE);
   });
 
   it('reloads an idle page once the refresh period has passed, and only once', () => {

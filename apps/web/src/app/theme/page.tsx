@@ -7,7 +7,7 @@ import { ACCENTS, ACCENT_NAMES, TILE_FG, contrastRatio } from '@/theme/palette';
 import { Section, Specimen } from './parts';
 
 export const metadata: Metadata = {
-  title: 'Theme preview · Watchman',
+  title: 'Theme preview · Almighty',
   description: 'The Metro theme and tile primitives, rendered from synthetic data.',
 };
 
@@ -32,7 +32,7 @@ export default function ThemePreview() {
 
   return (
     <PageShell
-      header={<PivotHeader eyebrow="watchman · theme preview" title="metro" items={PIVOTS} />}
+      header={<PivotHeader eyebrow="Almighty · theme preview" title="metro" items={PIVOTS} />}
       footer={
         <>
           Synthetic snapshot generated{' '}

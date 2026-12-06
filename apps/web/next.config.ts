@@ -1,9 +1,6 @@
 import type { NextConfig } from 'next';
 
-const nextConfig: NextConfig = {
-  /* config options here */
-  cacheComponents: true,
-  partialPrefetching: true,
-};
+// Dashboard routes render per request. Keep private reads out of the prerender cache.
+const nextConfig: NextConfig = { cacheComponents: false };
 
 export default nextConfig;
