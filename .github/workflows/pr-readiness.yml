@@ -1,5 +1,16 @@
 # pr-readiness.yml — RENDERED BY hatsu:tenkai. Do not hand-edit.
 #
+# DEVIATION FROM THE RENDERING (2026-12-06, ruling by Isaac Netero): `on.pull_request_target`
+# was changed to `on.pull_request`, with the same activity types. Reason: GitHub's Dec 2 2026
+# default blocks `pull_request_target` on public repositories, and this workflow ended in
+# `startup_failure` (run 47564841487). `pull_request` needs no Actions event policy and no
+# secrets; the same-repository and not-draft guard on the job is unchanged, so fork PRs are
+# skipped as before. The PR-head checkout stays data-only and no head code is executed; the
+# guard code still comes from the PR's base SHA. Reverts on the next Hatsu re-render
+# (`hatsu:tenkai`). Recorded in docs/DEVIATIONS.md. Refs zheref/hatsu#659. Every comment
+# below that speaks of `pull_request_target` describes the upstream template, not this
+# file's trigger.
+#
 # THIS FILE IS A RENDERING OF `templates/pr-readiness.yml` IN THE HATSU PLUGIN
 # ROOT, with two values substituted for this repository: the repository slug and
 # the runner label. Re-run `hatsu:tenkai` to bring it current; hand-edits are
@@ -149,7 +160,7 @@ on:
   # cannot register. GitHub's own event reference lists `pull_request_review` and
   # `pull_request_review_comment` and not that one. Caught by the automated
   # reviewer on #78 and confirmed against the documentation.
-  pull_request_target:
+  pull_request:
     # `review_requested` / `review_request_removed` are inputs to CON-32(b) in
     # their own right: `nen pr ready` distinguishes a round that is IN FLIGHT
     # from one that is OWED, so adding or removing a reviewer changes the answer.
