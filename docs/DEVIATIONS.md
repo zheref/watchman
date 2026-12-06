@@ -31,8 +31,8 @@ The trailers check is red only on the pull request that lands this deviation. Th
 `main`'s copy of `scripts/consumer_trailer_ci.mts` into `.base` and runs that, and `main`'s copy
 rejects a `GITHUB_WORKFLOW_REF` whose suffix is `refs/pull/N/merge` (the ref a `pull_request` run
 reports). The script change in this pull request therefore cannot take effect until it is on
-`main`. Failing log line: _&lt;paste the job-log URL and the `invalid GITHUB_WORKFLOW_REF` line
-here after the first `pull_request` run&gt;_.
+`main`. Failing log line: `Error: invalid GITHUB_WORKFLOW_REF`
+(https://github.com/zheref/watchman/actions/runs/47666180608/job/146134556045#step:4:14).
 
 After this pull request merges, rebase [PR #22](https://github.com/zheref/watchman/pull/22) onto
 `main`. The trailers check must then be green on #22 before #22 is marked READY.
