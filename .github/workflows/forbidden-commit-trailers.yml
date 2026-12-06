@@ -1,10 +1,20 @@
 # RENDERED BY hatsu:tenkai from templates/forbidden-commit-trailers.yml
 # Reader provenance: Hatsu v0.142.0, commit 16ff11b07b69305cf6a420972ca3d3926b44be67.
 # The trusted base publisher fetches PR objects into a bare store; no PR files are checked out.
+#
+# DEVIATION FROM THE RENDERING (2026-12-06, ruling by Isaac Netero): `on.pull_request_target`
+# was changed to `on.pull_request`; `actions/checkout` and `actions/setup-node` are pinned to
+# full commit SHAs (the same pins as ci.yml); the job carries the same same-repository and
+# not-draft guard as pr-readiness.yml. Reason: GitHub's Dec 2 2026 default blocks
+# `pull_request_target` on public repositories, and this workflow ended in `startup_failure`
+# (run 47564840326). `scripts/consumer_trailer_ci.mts` also accepts a workflow ref whose
+# suffix is exactly `refs/pull/<digits>/merge`, which a `pull_request` run reports. Reverts
+# on the next Hatsu re-render (`hatsu:tenkai`). Recorded in docs/DEVIATIONS.md.
+# Refs zheref/hatsu#659.
 name: forbidden-commit-trailers
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, ready_for_review, edited]
 
 permissions:
@@ -17,11 +27,12 @@ concurrency:
 
 jobs:
   trailer-policy-runner:
+    if: ${{ github.repository == 'zheref/watchman' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == false }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout exact base policy
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           path: .base
@@ -29,7 +40,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up trusted TypeScript runtime
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
           package-manager-cache: false

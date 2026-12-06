@@ -1,0 +1,4 @@
+# Code owners. A change under .github/workflows/ needs the owner's review: a pull request can edit
+# the workflow that runs on it, so these files are the trust boundary of CI.
+/.github/workflows/** @zheref
+/.github/CODEOWNERS @zheref
