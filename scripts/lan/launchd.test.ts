@@ -79,14 +79,15 @@ function createFakeDeps(options: {
   return { deps, calls, stdout, stderr };
 }
 
-async function seedRepoFixtures(repoRoot: string): Promise<void> {
+async function seedRepoFixtures(repoRoot: string, built = true): Promise<void> {
   await mkdir(join(repoRoot, 'apps', 'web', 'launchd'), { recursive: true });
   await mkdir(join(repoRoot, 'apps', 'web', '.next'), { recursive: true });
   await writeFile(join(repoRoot, 'package-lock.json'), '{"lockfileVersion":3}\n');
-  await writeFile(
-    join(repoRoot, 'apps', 'web', '.next', 'prerender-manifest.json'),
-    JSON.stringify({ routes: {}, preview: { previewModeId: 'tok' } }),
-  );
+  if (built)
+    await writeFile(
+      join(repoRoot, 'apps', 'web', '.next', 'prerender-manifest.json'),
+      JSON.stringify({ routes: {}, preview: { previewModeId: 'tok' } }),
+    );
   await writeFile(
     join(repoRoot, 'apps', 'web', 'launchd', 'dev.zheref.watchman.lan.plist.template'),
     [
@@ -283,7 +284,33 @@ describe('lan:* CLI commands (injected launchctl, zero network)', () => {
     );
   });
 
-  it('lan:update refuses dirty tree; when clean, pulls ff-only, runs npm ci only if lockfile changed, rebuilds with WATCHMAN_SNAPSHOT_DIR, and restarts', async () => {
+  it.each([0, 1])(
+    'isolates a fresh install build from inherited snapshot data (exit %i)',
+    async (code) => {
+      const homeDir = join(tempRoot, 'home');
+      const repoRoot = join(tempRoot, 'repo');
+      await seedRepoFixtures(repoRoot, false);
+      const builds: unknown[] = [];
+      const { deps, calls } = createFakeDeps({
+        homeDir,
+        repoRoot,
+        npmResponses: (_, env) => {
+          builds.push(env);
+          return { code, stdout: '', stderr: '' };
+        },
+      });
+      deps.env = { WATCHMAN_SNAPSHOT_DIR: join(homeDir, 'private-source') };
+      expect(await runLanCli(['install'], deps)).toBe(code);
+      expect(builds).toStrictEqual([
+        { WATCHMAN_SNAPSHOT_DIR: undefined, NEXT_TELEMETRY_DISABLED: '1' },
+      ]);
+      expect(calls.some((c) => c.exe === 'launchctl' && c.args[0] === 'bootstrap')).toBe(
+        code === 0,
+      );
+    },
+  );
+
+  it('lan:update refuses dirty tree; when clean, pulls ff-only, runs npm ci only if lockfile changed, rebuilds without the snapshot path, and restarts', async () => {
     const homeDir = join(tempRoot, 'home');
     const repoRoot = join(tempRoot, 'repo');
     await mkdir(homeDir, { recursive: true });
@@ -319,7 +346,7 @@ describe('lan:* CLI commands (injected launchctl, zero network)', () => {
     expect(stderr.join('\n')).toMatch(/dirty|uncommitted/i);
     expect(calls.some((c) => c.exe === 'git' && c.args[0] === 'pull')).toBe(false);
 
-    // Clean tree -> pull --ff-only, no npm ci (lockfile unchanged), build with WATCHMAN_SNAPSHOT_DIR, restart
+    // Clean tree -> pull --ff-only, no npm ci (lockfile unchanged), build without snapshot access, restart
     dirty = false;
     expect(await runLanCli(['update'], deps)).toBe(0);
     expect(
@@ -329,7 +356,7 @@ describe('lan:* CLI commands (injected launchctl, zero network)', () => {
     expect(calls.some((c) => c.exe === 'npm' && c.args[0] === 'run' && c.args[1] === 'build')).toBe(
       true,
     );
-    expect(buildEnvSnapDir).toBe(join(homeDir, 'WatchmanData', 'snapshots'));
+    expect(buildEnvSnapDir).toBeUndefined();
     expect(calls.some((c) => c.exe === 'launchctl' && c.args[0] === 'kickstart')).toBe(true);
   });
 

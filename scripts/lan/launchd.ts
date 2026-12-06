@@ -186,7 +186,7 @@ async function cmdInstall(deps: LanCliDeps): Promise<number> {
       ['run', 'build', '--workspace', '@watchman/web'],
       {
         cwd: deps.repoRoot,
-        env: { ...deps.env, WATCHMAN_SNAPSHOT_DIR: cfg.snapshotDir, NEXT_TELEMETRY_DISABLED: '1' },
+        env: { ...deps.env, WATCHMAN_SNAPSHOT_DIR: undefined, NEXT_TELEMETRY_DISABLED: '1' },
       },
     );
     if (buildRes.code !== 0) {
@@ -431,7 +431,6 @@ async function cmdLogs(deps: LanCliDeps, args: readonly string[]): Promise<numbe
 
 async function cmdUpdate(deps: LanCliDeps): Promise<number> {
   if (!requireDarwin(deps, 'update')) return 1;
-  const p = pathsFor(deps);
 
   const statusRes = await deps.runCommand('git', ['status', '--porcelain'], { cwd: deps.repoRoot });
   if (statusRes.code !== 0) {
@@ -464,19 +463,8 @@ async function cmdUpdate(deps: LanCliDeps): Promise<number> {
     }
   }
 
-  const cfg = await loadLanConfig({
-    envPath: p.envFile,
-    homeDir: deps.homeDir,
-    processEnv: deps.env,
-  });
-
-  const buildEnv: Record<string, string | undefined> = {
-    ...deps.env,
-    NEXT_TELEMETRY_DISABLED: '1',
-  };
-  if (cfg.snapshotDir) {
-    buildEnv.WATCHMAN_SNAPSHOT_DIR = cfg.snapshotDir;
-  }
+  // Explicitly clear inherited snapshot paths in the child process too.
+  const buildEnv = { ...deps.env, NEXT_TELEMETRY_DISABLED: '1', WATCHMAN_SNAPSHOT_DIR: undefined };
 
   deps.out('lan:update: rebuilding @watchman/web...');
   const buildRes = await deps.runCommand('npm', ['run', 'build', '--workspace', '@watchman/web'], {

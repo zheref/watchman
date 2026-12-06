@@ -272,13 +272,10 @@ control anywhere.
   committed synthetic fixture `full.json` when the variable is unset. A newest file that is
   half-written or invalid is passed over for the one before it, with a notice; a configured
   directory that cannot be read shows every tile as "no data" with the reason, never the fixture.
-- **Freshness.** The read is cached with `use cache` and `cacheLife` (revalidate 15 minutes,
-  expire 1 hour; the build output lists each route at `Revalidate 15m, Expire 1h`): a request
-  after 15 minutes is served the cached read while a fresh one renders, and nothing over an hour
-  old is ever served. An open page reloads itself after 20 minutes, once the tab is hidden or the
-  reader has been idle for 2 minutes (it never reloads under someone reading or typing), so what is
-  on screen stays under an hour old. The page's "refreshed" stamp says when its read happened;
-  the data's own as-of time says how old the snapshot is.
+- **Freshness.** Dashboard routes read the latest snapshot on each request. Next.js waits for
+  a live request before reading the file, so the build never embeds private tile values.
+  An open page refreshes after 20 minutes once hidden or idle for two minutes.
+  The refreshed time describes the read. The as-of time describes the source.
 - **Nothing reaches a browser that names the data's location.** `npm run build` ends with
   `scripts/check-client-bundle.mjs`, a tripwire over the build output: it fails if the client
   bundle names the variable, Node's file system or the loader's error text, or (when the build
