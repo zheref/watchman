@@ -5,7 +5,7 @@ import { defineConfig } from 'vitest/config';
 // coverage report (nen shu coverage). Both paths are git-ignored.
 export default defineConfig({
   test: {
-    projects: ['packages/*', 'apps/web', 'apps/mobile', 'artifacts', 'scripts/lan'],
+    projects: ['packages/*', 'apps/web', 'apps/mobile', 'artifacts', 'scripts', 'scripts/lan'],
     reporters: ['default', ['junit', { outputFile: '.nen/test-results/vitest.xml' }]],
     coverage: {
       enabled: true,
