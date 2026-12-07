@@ -50,7 +50,7 @@ claude mcp add watchman --scope user \
   -- node /absolute/path/to/watchman/packages/mcp/bin/watchman-mcp.mjs
 ```
 
-Any client that reads an `mcpServers` JSON file (Claude Desktop, Cursor and others):
+Any client that reads an `mcpServers` JSON file (Claude Desktop, Grok Build and others):
 
 ```json
 {

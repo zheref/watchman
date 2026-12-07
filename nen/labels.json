@@ -288,12 +288,12 @@
     },
     {
       "name": "model/grok",
-      "description": "hatsu:direct's primary pick is on the Grok line (xAI, served by Cursor)",
+      "description": "hatsu:direct's primary pick is on the Grok line (xAI, served by Grok Build)",
       "color": "0e8a16"
     },
     {
       "name": "model/composer",
-      "description": "hatsu:direct's primary pick is on Cursor's Composer line",
+      "description": "hatsu:direct's primary pick is on Grok Build's Composer line",
       "color": "0e8a16"
     }
   ]
