@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { currentEffortAccess } from './effort-access.ts';
 import { computeSnapshotFingerprint } from './snapshot-fingerprint.ts';
 import {
   LanBindRefusedError,
@@ -18,6 +19,8 @@ interface FakeReqOptions {
   url?: string;
   headers?: Record<string, string>;
   remoteAddress?: string;
+  localAddress?: string;
+  localPort?: number;
 }
 
 function fakeReq(opts: FakeReqOptions = {}): IncomingMessage {
@@ -25,7 +28,11 @@ function fakeReq(opts: FakeReqOptions = {}): IncomingMessage {
   req.method = opts.method ?? 'GET';
   req.url = opts.url ?? '/';
   req.headers = { ...(opts.headers ?? {}) };
-  req.socket = { remoteAddress: opts.remoteAddress ?? '192.168.1.50' } as IncomingMessage['socket'];
+  req.socket = {
+    remoteAddress: opts.remoteAddress ?? '192.168.1.50',
+    localAddress: opts.localAddress,
+    localPort: opts.localPort,
+  } as IncomingMessage['socket'];
   return req;
 }
 
@@ -391,5 +398,68 @@ describe('createLanServer fail-closed bind guard', () => {
     } finally {
       await started.close();
     }
+  });
+});
+
+describe('Almighty gateway privilege', () => {
+  it('trusts authenticated requests only and requires loopback on both ends and a direct origin', async () => {
+    const observed: ReturnType<typeof currentEffortAccess>[] = [];
+    const delegate = vi.fn(async (_req: IncomingMessage, res: ServerResponse) => {
+      await Promise.resolve();
+      observed.push(currentEffortAccess());
+      res.end();
+    });
+    const handler = createLanRequestHandler({
+      locked: false,
+      user: 'watchman',
+      password: testPassword,
+      delegate,
+    });
+    const localhost = {
+      remoteAddress: '::ffff:127.0.0.1',
+      localAddress: '127.0.0.1',
+      localPort: 4777,
+    };
+    const headers = {
+      authorization: basicHeader('watchman', testPassword),
+      host: 'localhost:4777',
+      'x-watchman-access': 'loopback',
+    };
+    await handler(fakeReq({ ...localhost, headers: { host: headers.host } }), fakeRes().res);
+    expect(delegate).not.toHaveBeenCalled();
+
+    await Promise.all([
+      handler(fakeReq({ ...localhost, headers }), fakeRes().res),
+      handler(fakeReq({ ...localhost, remoteAddress: '192.168.1.15', headers }), fakeRes().res),
+      handler(fakeReq({ ...localhost, localAddress: '192.168.1.10', headers }), fakeRes().res),
+      handler(
+        fakeReq({ ...localhost, headers: { ...headers, 'x-forwarded-for': '127.0.0.1' } }),
+        fakeRes().res,
+      ),
+      handler(
+        fakeReq({ ...localhost, headers: { ...headers, forwarded: 'for=127.0.0.1' } }),
+        fakeRes().res,
+      ),
+      handler(
+        fakeReq({ ...localhost, headers: { ...headers, host: 'localhost:4778' } }),
+        fakeRes().res,
+      ),
+      handler(
+        fakeReq({ ...localhost, headers: { ...headers, host: 'rebinding.example:4777' } }),
+        fakeRes().res,
+      ),
+    ]);
+
+    expect(observed.filter((access) => access.canWrite)).toEqual([
+      {
+        authenticated: true,
+        canWrite: true,
+        canViewPrivate: true,
+        origin: 'http://localhost:4777',
+      },
+    ]);
+    expect(observed.filter((access) => access.canWrite === false)).toHaveLength(6);
+    expect(observed.every((access) => access.authenticated)).toBe(true);
+    expect(currentEffortAccess().authenticated).toBe(false);
   });
 });

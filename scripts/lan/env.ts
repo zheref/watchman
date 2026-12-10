@@ -126,6 +126,13 @@ export async function ensureEnvFile(envPath: string): Promise<{ created: boolean
   }
 }
 
+const EFFORT_ENV_KEYS = [
+  'WATCHMAN_EFFORT_CODE_ROOT',
+  'WATCHMAN_EFFORT_GITHUB_OWNERS',
+  'WATCHMAN_EFFORT_OVERRIDES',
+  'WATCHMAN_OPENAI_MODEL',
+] as const;
+
 export interface LanConfig {
   envPath: string;
   envFileExists: boolean;
@@ -137,6 +144,7 @@ export interface LanConfig {
   password: string | undefined;
   snapshotDir: string | undefined;
   credentialStatus: CredentialValidation;
+  effortEnvironment: Partial<Record<(typeof EFFORT_ENV_KEYS)[number], string>>;
 }
 
 export interface LoadLanConfigOptions {
@@ -189,6 +197,14 @@ export async function loadLanConfig(options: LoadLanConfigOptions = {}): Promise
   const password = pick('WATCHMAN_LAN_PASSWORD');
   const snapshotDir = expandHomePrefix(pick('WATCHMAN_SNAPSHOT_DIR'), home);
   const credentialStatus = validateCredential(user, password);
+  const effortEnvironment: LanConfig['effortEnvironment'] = {};
+  for (const key of EFFORT_ENV_KEYS) {
+    const value =
+      key === 'WATCHMAN_EFFORT_CODE_ROOT' || key === 'WATCHMAN_EFFORT_OVERRIDES'
+        ? expandHomePrefix(pick(key), home)
+        : pick(key);
+    if (value !== undefined) effortEnvironment[key] = value;
+  }
 
   return {
     envPath,
@@ -201,5 +217,6 @@ export async function loadLanConfig(options: LoadLanConfigOptions = {}): Promise
     password,
     snapshotDir,
     credentialStatus,
+    effortEnvironment,
   };
 }

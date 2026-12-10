@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { ensureEnvFile, loadLanConfig, type LanConfig } from './env.ts';
 
 export const DEFAULT_LABEL = 'dev.zheref.watchman.lan';
@@ -53,10 +53,23 @@ export function xmlEscape(value: string): string {
 }
 
 export function renderPlistTemplate(template: string, values: PlistTemplateValues): string {
+  const binPath = [
+    dirname(values.nodePath),
+    join(values.homeDir, '.local', 'bin'),
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    '/usr/bin',
+    '/bin',
+    '/usr/sbin',
+    '/sbin',
+  ]
+    .filter((path) => isAbsolute(path) && !path.includes(delimiter))
+    .join(delimiter);
   return template
     .replaceAll('__LABEL__', xmlEscape(values.label))
     .replaceAll('__REPO_ROOT__', xmlEscape(values.repoRoot))
     .replaceAll('__NODE__', xmlEscape(values.nodePath))
+    .replaceAll('__BIN_PATH__', xmlEscape(binPath))
     .replaceAll('__HOME__', xmlEscape(values.homeDir))
     .replaceAll('__LOG_DIR__', xmlEscape(values.logDir))
     .replaceAll('__ENV_FILE__', xmlEscape(values.envFile));

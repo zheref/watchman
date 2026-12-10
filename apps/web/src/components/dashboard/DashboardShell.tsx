@@ -29,11 +29,13 @@ export function DashboardShell({
   title,
   data,
   children,
+  leading,
 }: {
   view: DashboardView;
   title: string;
   data: DashboardData;
   children: ReactNode;
+  leading?: ReactNode;
 }) {
   const { snapshot } = data;
   const age = toMillis(data.read_at) - toMillis(snapshot.generated_at);
@@ -53,12 +55,14 @@ export function DashboardShell({
       }
       footer={
         <>
-          Read-only. Every figure carries its source and the time it was true; “no data” means the
-          source did not report it, never zero. Relative times are measured from the data’s as-of
-          time.
+          Dashboard figures are read-only. Every figure carries its source and the time it was true;
+          “no data” means the source did not report it, never zero. Relative times are measured from
+          the data’s as-of time.
         </>
       }
     >
+      {leading}
+      {leading && <h2 id="dashboard-heading">dashboard</h2>}
       <StatusBar>
         {snapshot.synthetic === true ? <Badge tone="warn">synthetic data</Badge> : null}
         <span data-testid="page-as-of">

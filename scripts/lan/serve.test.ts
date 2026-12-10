@@ -5,7 +5,12 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execCommand, nodeLanCliDeps } from './cli.ts';
 import { PLACEHOLDER_PASSWORD } from './env.ts';
-import { readPrerenderRevalidationInfo, startServeProcess } from './serve.ts';
+import {
+  defaultPrepareNext,
+  readPrerenderRevalidationInfo,
+  runLanEntrypoint,
+  startServeProcess,
+} from './serve.ts';
 import { LanBindRefusedError } from './server.ts';
 
 const testPassword = randomUUID();
@@ -135,6 +140,8 @@ describe('startServeProcess', () => {
         `WATCHMAN_LAN_PASSWORD=${testPassword}`,
         'WATCHMAN_LAN_PORT=14780',
         `WATCHMAN_SNAPSHOT_DIR=${snapDir}`,
+        'WATCHMAN_OPENAI_MODEL=fixture-model',
+        'WATCHMAN_OPENAI_API_KEY=never-forward-this-setting',
       ].join('\n'),
       { mode: 0o600 },
     );
@@ -162,6 +169,8 @@ describe('startServeProcess', () => {
     try {
       expect(started.running.locked).toBe(false);
       expect(procEnv.WATCHMAN_SNAPSHOT_DIR).toBe(snapDir);
+      expect(procEnv.WATCHMAN_OPENAI_MODEL).toBe('fixture-model');
+      expect(procEnv.WATCHMAN_OPENAI_API_KEY).toBeUndefined();
 
       const unauth = await fetch(`http://127.0.0.1:${started.running.boundPort}/`);
       expect(unauth.status).toBe(401);
@@ -176,6 +185,88 @@ describe('startServeProcess', () => {
       await started.shutdown();
     }
     expect(closeNext).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('LAN service launcher', () => {
+  it('prepares and closes the production Next adapter', async () => {
+    const webDir = join(tempRoot, 'web');
+    const moduleDir = join(webDir, 'node_modules', 'next');
+    await mkdir(moduleDir, { recursive: true });
+    await writeFile(
+      join(moduleDir, 'index.js'),
+      `
+      module.exports = (options) => {
+        let prepared = false;
+        return {
+          prepare: async () => { prepared = options.dev === false && options.port === 4777; },
+          getRequestHandler: () => {
+            if (!prepared) throw new Error('unprepared');
+            return () => undefined;
+          },
+          close: async () => { prepared = false; },
+        };
+      };
+    `,
+    );
+    const app = await defaultPrepareNext(webDir, '127.0.0.1', 4777);
+    expect(typeof app.handler).toBe('function');
+    await expect(app.close()).resolves.toBeUndefined();
+  });
+
+  it('reports a refused bind through launcher exit status', async () => {
+    const envPath = join(tempRoot, 'lan.env');
+    await writeFile(envPath, 'invalid\n', { mode: 0o600 });
+    const log = vi.fn();
+    const err = vi.fn();
+    const hooks = { once: vi.fn(), exit: vi.fn(), setExitCode: vi.fn() };
+    await runLanEntrypoint(
+      [],
+      {
+        repoRoot: tempRoot,
+        processEnv: { WATCHMAN_LAN_ENV_FILE: envPath, WATCHMAN_LAN_HOST: '192.168.1.10' },
+        prepareNext: vi.fn(),
+        log,
+        err,
+      },
+      hooks,
+    );
+    expect(hooks.setExitCode).toHaveBeenCalledWith(2);
+    expect(err).toHaveBeenCalledWith(expect.stringContaining('malformed line'));
+    expect(hooks.once).not.toHaveBeenCalled();
+  });
+
+  it.each([0, 1])('stops once for multiple signals and reports exit %s', async (exitCode) => {
+    const callbacks = new Map<string, () => void>();
+    const hooks = {
+      once: (signal: string, callback: () => void) => {
+        callbacks.set(signal, callback);
+      },
+      exit: vi.fn(),
+      setExitCode: vi.fn(),
+    };
+    const close = vi.fn(async () => {
+      if (exitCode) throw new Error('synthetic close failure');
+    });
+    await runLanEntrypoint(
+      [],
+      {
+        repoRoot: tempRoot,
+        processEnv: {
+          WATCHMAN_LAN_HOST: '127.0.0.1',
+          WATCHMAN_LAN_PORT: String(14822 + exitCode),
+          WATCHMAN_LAN_PASSWORD: testPassword,
+        },
+        prepareNext: async () => ({ handler: vi.fn(), close }),
+        log: vi.fn(),
+        err: vi.fn(),
+      },
+      hooks,
+    );
+    callbacks.get('SIGTERM')?.();
+    callbacks.get('SIGINT')?.();
+    await vi.waitFor(() => expect(hooks.exit).toHaveBeenCalledExactlyOnceWith(exitCode));
+    expect(close).toHaveBeenCalledTimes(1);
   });
 });
 

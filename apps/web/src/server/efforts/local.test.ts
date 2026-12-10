@@ -1,0 +1,166 @@
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  localGit,
+  localHatsu,
+  manifestEffort,
+  parseBranches,
+  parseWorktrees,
+  phaseEffort,
+  validCheckout,
+} from './local';
+import type { EffortCommand } from './runtime';
+
+const at = '2026-12-09T13:00:00.000Z';
+const old = '2026-12-08T13:00:00.000Z';
+const repo = {
+  slug: 'example/watchman',
+  family: 'almighty',
+  path: '/code/watchman',
+  defaultBranch: 'main',
+};
+const wt = (path: string, branch?: string, added = '') =>
+  [
+    `worktree ${path}`,
+    'HEAD abc123',
+    branch ? `branch refs/heads/${branch}` : 'detached',
+    ...(added ? [added] : []),
+  ].join('\0') + '\0\0';
+
+describe('local Git evidence', () => {
+  it('preserves spaces in porcelain paths and excludes broken checkouts', () => {
+    const result = parseWorktrees(
+      wt('/code/primary tree', 'main') +
+        wt('/code/linked', 'codex/feature', 'locked editing') +
+        wt('/code/missing', 'missing', 'prunable deleted') +
+        'worktree /bare\0bare\0\0',
+    );
+    expect(result).toEqual([
+      { path: '/code/primary tree', head: 'abc123', branch: 'main', locked: false },
+      { path: '/code/linked', head: 'abc123', branch: 'codex/feature', locked: true },
+    ]);
+  });
+
+  it('reads branch dates and distinguishes an origin-tracked branch', () => {
+    expect(parseBranches(`feature\0${at}\0origin/feature\0status note\nbad\0no-date`)).toEqual([
+      { ref: 'feature', updatedAt: at, published: true, note: 'status note' },
+    ]);
+  });
+
+  it('returns branch and worktree rows, with opaque IDs and readable detached heads', async () => {
+    const path = '/code/private tree';
+    const run = vi.fn<EffortCommand>((_tool, args) => {
+      if (args[0] === 'for-each-ref')
+        return Promise.resolve(`main\0${at}\0origin/main\0trunk\nfeature\0${old}\0\0note`);
+      if (args[0] === 'worktree')
+        return Promise.resolve(
+          wt(repo.path, 'main') + wt(path, 'feature', 'locked') + wt('/code/detached'),
+        );
+      if (args[0] === 'show') return Promise.resolve(at);
+      return Promise.reject(new Error('no origin HEAD'));
+    });
+    const result = await localGit([repo], run);
+    expect(result.failures).toBe(0);
+    expect(result.efforts.map((row) => row.type)).toEqual(['branch', 'worktree', 'worktree']);
+    expect(result.efforts[1]).toMatchObject({ path, locked: true, branch: 'feature' });
+    expect(result.efforts[1]?.id).toMatch(/^worktree:example\/watchman:[0-9a-f]{32}$/);
+    expect(result.efforts[2]?.title).toContain('Detached checkout');
+    expect(result.roots).toHaveLength(3);
+    run.mockRejectedValue(new Error('bad config'));
+    expect((await localGit([repo], run)).failures).toBe(1);
+    expect(await validCheckout('/missing-checkout')).toBe(false);
+  });
+});
+
+describe('local Hatsu evidence', () => {
+  const phase = {
+    effort: 'codex/feature',
+    state: 'ok',
+    modifiedAt: at,
+    newest: { phase: 'rasengan', startedAt: old },
+  };
+  it('maps phase state and displays allowlisted note metadata', () => {
+    expect(
+      phaseEffort(repo, phase, {
+        phases: [{ model: 'sonnet', dial: 'high', surface: 'codex', note: 'build' }],
+      }),
+    ).toMatchObject({
+      status: 'ongoing',
+      model: 'sonnet',
+      effort: 'high',
+      surface: 'codex',
+      note: 'build',
+      noteAt: at,
+    });
+    expect(
+      phaseEffort(repo, { ...phase, newest: { ...phase.newest, phase: 'mukai' } }, {}),
+    ).toMatchObject({ status: 'in-review' });
+    expect(
+      phaseEffort(repo, { ...phase, newest: { ...phase.newest, endedAt: at, exitCode: 1 } }, {}),
+    ).toMatchObject({ status: 'blocked' });
+    expect(
+      phaseEffort(repo, { ...phase, newest: { ...phase.newest, endedAt: at, exitCode: 0 } }, {}),
+    ).toMatchObject({ status: 'finished', closedAt: at });
+    expect(phaseEffort(repo, { ...phase, state: 'conflict' }, {})).toBeNull();
+  });
+
+  it('uses latest claim and park timestamps for the manifest state', () => {
+    const base = { id: 'sample-run', repo: repo.slug, startedAt: old, contract: 'nen.run/v1' };
+    expect(manifestEffort(repo, base)).toMatchObject({ status: 'pending' });
+    const parked = [{ issue: `${repo.slug}#1`, at }];
+    expect(manifestEffort(repo, { ...base, parked })).toMatchObject({
+      status: 'blocked',
+      updatedAt: at,
+    });
+    expect(
+      manifestEffort(repo, {
+        ...base,
+        parked,
+        claims: [{ ...parked[0], at: '2026-12-09T13:01:00Z' }],
+      }),
+    ).toMatchObject({ status: 'ongoing' });
+    expect(manifestEffort(repo, { ...base, repo: 'example/other' })).toBeNull();
+  });
+
+  it('loads safe Nen notes and manifests and reports unreadable ledgers', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'efforts-nen-'));
+    try {
+      const git = join(home, '.git');
+      const note = join(git, '.nen', 'phases', 'phase.json');
+      const manifests = join(git, '.nen', 'runs');
+      await mkdir(join(git, '.nen', 'phases'), { recursive: true });
+      await mkdir(manifests, { recursive: true });
+      await writeFile(note, JSON.stringify({ phases: [{ note: 'last note' }] }));
+      await writeFile(
+        join(manifests, 'run.json'),
+        JSON.stringify({
+          contract: 'nen.run/v1',
+          id: 'sample-run',
+          repo: repo.slug,
+          startedAt: old,
+        }),
+      );
+      const local = { ...repo, path: home };
+      const run = vi.fn<EffortCommand>((tool) =>
+        Promise.resolve(
+          tool === 'git'
+            ? git
+            : JSON.stringify({ efforts: [{ ...phase, path: note }, { state: 'conflict' }] }),
+        ),
+      );
+      const result = await localHatsu([local], { efforts: [], roots: [local], failures: 0 }, run);
+      expect(result.failures).toBe(1);
+      expect(result.efforts).toHaveLength(2);
+      expect(result.efforts[0]?.note).toBe('last note');
+      expect(await validCheckout(home)).toBe(true);
+      run.mockRejectedValue(new Error('offline'));
+      expect(
+        (await localHatsu([local], { efforts: [], roots: [], failures: 0 }, run)).failures,
+      ).toBe(1);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+});

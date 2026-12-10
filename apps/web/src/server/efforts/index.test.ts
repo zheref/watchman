@@ -1,0 +1,404 @@
+import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import type { Effort } from '@/lib/efforts';
+import { githubEfforts } from './github';
+import { combineEfforts, createEffortReader, staleHours } from './index';
+import { readConfig } from './registry';
+import type { EffortCommand } from './runtime';
+
+const at = '2026-12-09T14:00:00.000Z';
+const old = '2026-10-10T12:00:00.000Z';
+const repo = { slug: 'example/watchman', family: 'almighty', defaultBranch: 'main' };
+const base: Effort = {
+  id: 'issue:example/watchman:1',
+  title: 'An effort',
+  family: 'almighty',
+  repository: repo.slug,
+  type: 'issue',
+  status: 'pending',
+  stale: false,
+  updatedAt: old,
+  links: [],
+};
+const issue = { number: 1, title: 'An issue', state: 'OPEN', updatedAt: old, createdAt: old };
+const cancelled = {
+  ...issue,
+  state: 'CLOSED',
+  stateReason: 'NOT_PLANNED',
+  updatedAt: at,
+  closedAt: at,
+};
+const config = readConfig({ WATCHMAN_EFFORT_GITHUB_OWNERS: 'example' }, '/no-home');
+
+function mockPage(nodes: unknown[]) {
+  return { page: { nodes, pageInfo: { endCursor: null, hasNextPage: false } } };
+}
+
+describe('effort projection', () => {
+  it('updates linked issues and worktrees, hides private paths and does not age closed efforts', () => {
+    const pr = {
+      ...base,
+      id: 'pull-request:example/watchman:9',
+      number: 9,
+      type: 'pull-request' as const,
+      status: 'in-review' as const,
+      repository: repo.slug,
+      updatedAt: at,
+      branch: 'codex/feature',
+      headRepository: repo.slug,
+      closingIssues: [base.id],
+      links: [{ label: 'GitHub', url: 'https://github.com/example/watchman/pull/9' }],
+    };
+    const worktree: Effort = {
+      ...base,
+      id: 'worktree:id',
+      type: 'worktree',
+      branch: pr.branch,
+      path: '/private/worktree',
+    };
+    const oldClosed: Effort = {
+      ...base,
+      id: 'issue:closed',
+      type: 'issue',
+      status: 'delivered',
+      closedAt: old,
+    };
+    const rows = combineEfforts(
+      [base, pr, oldClosed],
+      [worktree],
+      config,
+      new Date(at),
+      '2026-11-09',
+      false,
+    );
+    expect(rows).toHaveLength(3);
+    expect(rows.find(({ id }) => id === base.id)).toMatchObject({
+      status: 'in-review',
+      stale: true,
+      links: [{ label: 'PR #9' }],
+    });
+    expect(rows.find(({ id }) => id === worktree.id)).toMatchObject({
+      status: 'in-review',
+      stale: false,
+    });
+    expect(JSON.stringify(rows)).not.toContain('/private/worktree');
+    expect(rows.find(({ id }) => id === pr.id)?.links).toContainEqual({
+      label: 'Issue #1',
+      url: 'https://github.com/example/watchman/issues/1',
+    });
+    expect(combineEfforts([oldClosed], [worktree], config, new Date(at), undefined, true)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: worktree.id, path: '/private/worktree' }),
+        expect.objectContaining({ id: oldClosed.id, stale: false }),
+      ]),
+    );
+  });
+
+  it('permits a PR worktree only for a privileged matching local head', () => {
+    const oid = 'bc'.repeat(20);
+    const pr = {
+      ...base,
+      id: 'pull-request:example/watchman:9',
+      type: 'pull-request' as const,
+      branch: 'codex/feature',
+      headRepository: repo.slug,
+      githubHeadOid: oid,
+    };
+    const heads = new Map([['example/watchman:codex/feature', oid]]);
+    expect(combineEfforts([pr], [], config, new Date(at), undefined, true, heads)[0]).toMatchObject(
+      {
+        expectedHeadOid: oid,
+        worktreeEligible: true,
+      },
+    );
+    expect(combineEfforts([pr], [], config, new Date(at), undefined, true)[0]).toMatchObject({
+      expectedHeadOid: oid,
+      worktreeEligible: false,
+    });
+    for (const result of [
+      combineEfforts([pr], [], config, new Date(at), undefined, false, heads)[0],
+      combineEfforts(
+        [{ ...pr, headRepository: 'fork/watchman' }],
+        [],
+        config,
+        new Date(at),
+        undefined,
+        true,
+        heads,
+      )[0],
+    ]) {
+      expect(result?.expectedHeadOid).toBeUndefined();
+      expect(result?.worktreeEligible).toBeUndefined();
+      expect(result).not.toHaveProperty('githubHeadOid');
+    }
+  });
+
+  it('applies per-family/type thresholds and never exposes secret-like raw refs', () => {
+    const thresholds = readConfig({
+      WATCHMAN_EFFORT_OVERRIDES: JSON.stringify({
+        staleHours: { default: 80, issue: 120, almighty: { issue: 240 }, bankai: 480 },
+      }),
+    });
+    expect(staleHours(base, thresholds)).toBe(240);
+    expect(staleHours({ ...base, family: 'bankai' }, thresholds)).toBe(480);
+    expect(staleHours({ ...base, family: 'elsewhere' }, thresholds)).toBe(120);
+    expect(staleHours({ family: 'elsewhere', type: 'branch' }, thresholds)).toBe(80);
+    const branch = 'work/ghp_0123456789abcdef';
+    const rows = combineEfforts(
+      [],
+      [
+        {
+          ...base,
+          type: 'branch',
+          id: `branch:example/watchman:${branch}`,
+          branch,
+          links: [
+            { label: 'GitHub branch', url: `https://github.com/example/watchman/tree/${branch}` },
+          ],
+        },
+      ],
+      config,
+      new Date(at),
+      undefined,
+      false,
+    );
+    expect(rows[0]?.id).toMatch(/^branch:example\/watchman:[0-9a-f]{32}$/);
+    expect(JSON.stringify(rows)).not.toContain('ghp_');
+  });
+
+  it('stops incremental paging below the latest known update', async () => {
+    const run = vi.fn<EffortCommand>().mockResolvedValue(
+      JSON.stringify({
+        data: { r0: mockPage([cancelled, issue]), r1: mockPage([]) },
+      }),
+    );
+    const result = await githubEfforts([repo], run, undefined, false, '2026-12-09T13:00:00.000Z');
+    expect(result.efforts).toHaveLength(1);
+    expect(result.efforts[0]?.closedAt).toBe(at);
+    expect(run.mock.calls[0]?.[1].at(-1)).toContain('first:5,states:[OPEN,CLOSED]');
+  });
+});
+
+describe('effort reader cache', () => {
+  it('deduplicates concurrent reads, applies incremental closures and retains data after an outage', async () => {
+    const checkout = await mkdtemp(join(tmpdir(), 'effort-cached-'));
+    await mkdir(join(checkout, '.git'));
+    let now = new Date(at);
+    let unavailable = false;
+    const run = vi.fn<EffortCommand>(async (tool, args) => {
+      if (tool === 'git') {
+        if (args[0] === 'config') return 'git@github.com:example/watchman.git';
+        if (args[0] === 'rev-parse') return join(checkout, '.git');
+        return '';
+      }
+      if (tool === 'nen') return '{"efforts":[]}';
+      if (unavailable) throw new Error('offline');
+      const query = args.at(-1) ?? '';
+      if (query.includes('viewer'))
+        return JSON.stringify([
+          {
+            data: {
+              viewer: {
+                repositories: {
+                  nodes: [{ nameWithOwner: repo.slug, defaultBranchRef: { name: 'main' } }],
+                },
+              },
+            },
+          },
+        ]);
+      if (query.includes('item:issue'))
+        return JSON.stringify({ data: { repository: { item: cancelled } } });
+      const listed = query.includes('states:[OPEN]')
+        ? [issue]
+        : query.includes('OPEN,CLOSED')
+          ? [cancelled]
+          : [];
+      return JSON.stringify({ data: { r0: mockPage(listed), r1: mockPage([]) } });
+    });
+    try {
+      const reader = createEffortReader(run, { ...config, root: checkout }, () => now);
+      const [first, second] = await Promise.all([reader.snapshot(), reader.snapshot()]);
+      expect(first).toEqual(second);
+      expect(first.efforts).toMatchObject([{ status: 'pending', stale: true }]);
+      expect(first.health.find(({ source }) => source === 'Codex and Claude Code')?.status).toBe(
+        'disabled',
+      );
+      expect(run.mock.calls.filter(([, args]) => args.at(-1)?.includes('viewer')).length).toBe(1);
+      expect(await reader.resolveRepository(repo.slug)).toMatchObject({
+        path: checkout,
+        defaultBranch: 'main',
+      });
+      expect(await reader.resolveRepository('example/unregistered')).toBeNull();
+      expect(await reader.resolveEffort('not-an-id')).toBeNull();
+      const unchangedOpenLoads = run.mock.calls.filter(([, args]) =>
+        args.at(-1)?.includes('states:[OPEN]'),
+      ).length;
+      expect(await reader.refreshEffort(base.id)).toMatchObject({ id: base.id, closedAt: at });
+      expect((await reader.snapshot()).efforts[0]).toMatchObject({
+        id: base.id,
+        status: 'cancelled',
+      });
+      expect(
+        run.mock.calls.filter(([, args]) => args.at(-1)?.includes('states:[OPEN]')),
+      ).toHaveLength(unchangedOpenLoads);
+      const worktreeLoads = run.mock.calls.filter(([, args]) => args[0] === 'worktree').length;
+      reader.invalidateLocalEfforts();
+      await reader.snapshot();
+      expect(run.mock.calls.filter(([, args]) => args[0] === 'worktree')).toHaveLength(
+        worktreeLoads + 1,
+      );
+
+      now = new Date(now.getTime() + 61_000);
+      const incremental = await reader.snapshot();
+      expect(incremental.efforts).toMatchObject([
+        { status: 'cancelled', closedAt: at, stale: false },
+      ]);
+      expect(run.mock.calls.some(([, args]) => args.at(-1)?.includes('first:5'))).toBe(true);
+
+      now = new Date(now.getTime() + 61_000);
+      unavailable = true;
+      const offline = await reader.snapshot();
+      expect(offline.efforts).toEqual(incremental.efforts);
+      expect(offline.health.find(({ source }) => source === 'GitHub open')).toMatchObject({
+        status: 'degraded',
+        message: expect.stringContaining('last available data'),
+      });
+    } finally {
+      await rm(checkout, { recursive: true, force: true });
+    }
+  });
+
+  it('retains history only for failed collections after the retry budget is used', async () => {
+    let now = new Date(at);
+    let partial = false;
+    const run = vi.fn<EffortCommand>(async (_tool, args) => {
+      const query = args.at(-1) ?? '';
+      if (query.includes('viewer'))
+        return JSON.stringify([
+          {
+            data: {
+              viewer: {
+                repositories: {
+                  nodes: [{ nameWithOwner: repo.slug, defaultBranchRef: { name: 'main' } }],
+                },
+              },
+            },
+          },
+        ]);
+      if (query.includes('states:[CLOSED]')) {
+        if (partial) return JSON.stringify({ data: { r0: null, r1: mockPage([]) } });
+        const merged = { ...cancelled, state: 'MERGED', number: 2, mergedAt: at };
+        return JSON.stringify({ data: { r0: mockPage([cancelled]), r1: mockPage([merged]) } });
+      }
+      return JSON.stringify({ data: { r0: mockPage([]), r1: mockPage([]) } });
+    });
+    const reader = createEffortReader(run, config, () => now);
+    expect((await reader.snapshot()).efforts.map(({ type }) => type)).toEqual([
+      'issue',
+      'pull-request',
+    ]);
+    now = new Date(now.getTime() + 6 * 60_000);
+    partial = true;
+    const snapshot = await reader.snapshot();
+    expect(snapshot.efforts.map(({ type }) => type)).toEqual(['issue']);
+    expect(snapshot.health.find(({ source }) => source === 'GitHub recent history')).toMatchObject({
+      status: 'degraded',
+      message: expect.stringContaining('Showing previous history'),
+    });
+    expect(
+      run.mock.calls.filter(([, args]) => args.at(-1)?.includes('states:[CLOSED]')),
+    ).toHaveLength(3);
+  });
+
+  it('reads the new local state when invalidation overlaps an older pending snapshot', async () => {
+    const checkout = await mkdtemp(join(tmpdir(), 'effort-mutation-race-'));
+    await mkdir(join(checkout, '.git'));
+    const oldReadStarted = Promise.withResolvers<void>();
+    const completeOldRead = Promise.withResolvers<string>();
+    const gitState = (locked: boolean) =>
+      [
+        `worktree ${checkout}`,
+        'HEAD abc123',
+        'branch refs/heads/feature',
+        ...(locked ? ['locked'] : []),
+      ].join('\0') + '\0\0';
+    let worktreeReads = 0;
+    const run = vi.fn<EffortCommand>(async (tool, args) => {
+      if (tool === 'git') {
+        if (args[0] === 'config') return 'git@github.com:example/watchman.git';
+        if (args[0] === 'rev-parse') return join(checkout, '.git');
+        if (args[0] === 'for-each-ref') return `feature\0${at}\0\0Initial note`;
+        if (args[0] === 'worktree') {
+          worktreeReads += 1;
+          if (worktreeReads === 1) {
+            oldReadStarted.resolve();
+            return completeOldRead.promise;
+          }
+          return gitState(true);
+        }
+        return '';
+      }
+      if (tool === 'nen') return '{"efforts":[]}';
+      if (args.at(-1)?.includes('viewer')) {
+        return JSON.stringify([
+          {
+            data: {
+              viewer: {
+                repositories: {
+                  nodes: [{ nameWithOwner: repo.slug, defaultBranchRef: { name: 'main' } }],
+                },
+              },
+            },
+          },
+        ]);
+      }
+      return JSON.stringify({ data: { r0: mockPage([]), r1: mockPage([]) } });
+    });
+    try {
+      const reader = createEffortReader(run, { ...config, root: checkout }, () => new Date(at));
+      const beforeMutation = reader.snapshot({ privileged: true });
+      await oldReadStarted.promise;
+      reader.invalidateLocalEfforts();
+
+      const afterMutation = reader.snapshot({ privileged: true });
+      expect((await afterMutation).efforts.find(({ type }) => type === 'worktree')?.locked).toBe(
+        true,
+      );
+      completeOldRead.resolve(gitState(false));
+      await beforeMutation;
+      expect(
+        (await reader.snapshot({ privileged: true })).efforts.find(
+          ({ type }) => type === 'worktree',
+        )?.locked,
+      ).toBe(true);
+      expect(worktreeReads).toBe(2);
+    } finally {
+      completeOldRead.resolve(gitState(false));
+      await rm(checkout, { recursive: true, force: true });
+    }
+  });
+
+  it('returns a quickly renderable partial response during a slow first collection', async () => {
+    vi.useFakeTimers();
+    let release: (() => void) | undefined;
+    const wait = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const run = vi.fn<EffortCommand>(async () => {
+      await wait;
+      return '[]';
+    });
+    try {
+      const reader = createEffortReader(run, config, () => new Date(at));
+      const first = reader.snapshot({ progressive: true });
+      await vi.advanceTimersByTimeAsync(1_501);
+      expect(await first).toMatchObject({ includeOlder: false, refreshing: true, efforts: [] });
+      release?.();
+      expect((await reader.snapshot()).refreshing).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

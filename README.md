@@ -3,11 +3,11 @@
 The product is called Almighty (codename Watchman).
 
 Watchman is a personal, single-user executive dashboard. It answers one question quickly:
-_what needs my attention right now, and how is everything else going?_ It is **read-only** by
-design: it shows state and links out to wherever an item can be acted on, but it never approves,
-merges, halts or pays for anything itself.
+_what needs my attention right now, and how is everything else going?_ The web home also shows live efforts across project families. Authenticated local access can use
+explicitly confirmed controls; LAN access is read-only. The MCP server remains read-only. See
+[effort sources](docs/effort-sources.md) and [effort controls](docs/effort-controls.md).
 
-The home screen is four tiles, each of which opens a drill-down view:
+The home screen leads with the efforts command center and keeps four dashboard tiles, each opening a drill-down view:
 
 | Tile          | Shows                                                                         |
 | ------------- | ----------------------------------------------------------------------------- |

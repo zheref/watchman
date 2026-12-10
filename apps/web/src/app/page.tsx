@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { EffortBoard } from '@/components/efforts/EffortBoard';
 import { DashboardShell } from '@/components/dashboard/DashboardShell';
 import { TileBoard } from '@/components/dashboard/TileBoard';
 import { homeTiles } from '@/components/dashboard/home-tiles';
@@ -21,7 +22,7 @@ export default async function Home() {
     utcOffsetMinutes: data.snapshot.utc_offset_minutes,
   });
   return (
-    <DashboardShell view="start" title="start" data={data}>
+    <DashboardShell view="start" title="start" data={data} leading={<EffortBoard />}>
       <TileBoard tiles={tiles} />
     </DashboardShell>
   );

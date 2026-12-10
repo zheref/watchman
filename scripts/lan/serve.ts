@@ -127,6 +127,7 @@ export async function startServeProcess(
     revalidateToken: reval.revalidateToken,
     revalidatableRoutes: reval.revalidatableRoutes,
     prepareHandler: async () => {
+      Object.assign(deps.processEnv, cfg.effortEnvironment);
       if (cfg.snapshotDir !== undefined) {
         deps.processEnv.WATCHMAN_SNAPSHOT_DIR = cfg.snapshotDir;
       }
@@ -146,39 +147,62 @@ export async function startServeProcess(
   };
 }
 
+interface ServeProcessHooks {
+  once: (signal: 'SIGTERM' | 'SIGINT', callback: () => void) => void;
+  exit: (code: number) => void;
+  setExitCode: (code: number) => void;
+}
+
+/** Connects the service lifecycle to the launcher without changing the authentication gate. */
+export async function runLanEntrypoint(
+  argv: readonly string[],
+  deps: ServeDeps,
+  hooks: ServeProcessHooks,
+): Promise<void> {
+  let started: StartedServeProcess;
+  try {
+    started = await startServeProcess(argv, deps);
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : 'unexpected error starting Watchman LAN server';
+    deps.err(`lan: ${message}`);
+    hooks.setExitCode(error instanceof LanBindRefusedError ? 2 : 1);
+    return;
+  }
+
+  let stopping = false;
+  const handleSignal = (signal: 'SIGTERM' | 'SIGINT') => {
+    if (stopping) return;
+    stopping = true;
+    deps.log(`lan: received ${signal}; shutting down...`);
+    void started.shutdown().then(
+      () => hooks.exit(0),
+      () => hooks.exit(1),
+    );
+  };
+  hooks.once('SIGTERM', () => handleSignal('SIGTERM'));
+  hooks.once('SIGINT', () => handleSignal('SIGINT'));
+}
+
 const selfPath = fileURLToPath(import.meta.url);
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === selfPath) {
-  const repoRoot = resolve(dirname(selfPath), '../..');
-  startServeProcess(process.argv.slice(2), {
-    repoRoot,
-    processEnv: process.env,
-    prepareNext: defaultPrepareNext,
-    log: (line) => process.stdout.write(`${line}\n`),
-    err: (line) => process.stderr.write(`${line}\n`),
-  }).then(
-    ({ shutdown }) => {
-      let stopping = false;
-      const handleSignal = (signal: string) => {
-        if (stopping) return;
-        stopping = true;
-        process.stdout.write(`lan: received ${signal}; shutting down...\n`);
-        shutdown().then(
-          () => process.exit(0),
-          () => process.exit(1),
-        );
-      };
-      process.once('SIGTERM', () => handleSignal('SIGTERM'));
-      process.once('SIGINT', () => handleSignal('SIGINT'));
+  void runLanEntrypoint(
+    process.argv.slice(2),
+    {
+      repoRoot: resolve(dirname(selfPath), '../..'),
+      processEnv: process.env,
+      prepareNext: defaultPrepareNext,
+      log: (line) => process.stdout.write(`${line}\n`),
+      err: (line) => process.stderr.write(`${line}\n`),
     },
-    (error: unknown) => {
-      const msg =
-        error instanceof LanBindRefusedError
-          ? error.message
-          : error instanceof Error
-            ? error.message
-            : 'unexpected error starting Watchman LAN server';
-      process.stderr.write(`lan: ${msg}\n`);
-      process.exitCode = error instanceof LanBindRefusedError ? 2 : 1;
+    {
+      once: (signal, callback) => {
+        process.once(signal, callback);
+      },
+      exit: (code) => process.exit(code),
+      setExitCode: (code) => {
+        process.exitCode = code;
+      },
     },
   );
 }

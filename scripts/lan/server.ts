@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { isIPv4, type AddressInfo } from 'node:net';
+import { withAuthenticatedEffortAccess } from './effort-access.ts';
 import { createBasicAuthVerifier, validateCredential } from './auth.ts';
 import { isAllowedLanClient, isLoopbackHost, normalizeClientIp } from './network.ts';
 import { createAuthRateLimiter, type RateLimiterOptions } from './rate-limit.ts';
@@ -37,6 +38,27 @@ export interface LanRequestHandlerOptions {
   delegate: RequestHandler;
   rateLimitOptions?: RateLimiterOptions;
   log?: (line: string) => void;
+}
+
+/** Privilege is reserved for direct connections to the actual loopback listener. */
+function directLoopbackOrigin(req: IncomingMessage, clientIp: string): string | null {
+  const localIp = normalizeClientIp(req.socket.localAddress);
+  const host = req.headers.host?.toLowerCase();
+  const port = req.socket.localPort;
+  if (!host || !port || !isLoopbackHost(clientIp) || !isLoopbackHost(localIp)) return null;
+  if (
+    Object.keys(req.headers).some(
+      (key) => key === 'forwarded' || key === 'via' || key.startsWith('x-forwarded-'),
+    )
+  )
+    return null;
+
+  for (const hostname of ['127.0.0.1', 'localhost', '[::1]']) {
+    if (host === hostname + ':' + port || (port === 80 && host === hostname)) {
+      return 'http://' + hostname + (port === 80 ? '' : ':' + port);
+    }
+  }
+  return null;
 }
 
 function normalizePathname(rawUrl: string | undefined): string {
@@ -221,7 +243,9 @@ export function createLanRequestHandler(options: LanRequestHandlerOptions): Requ
       });
     }
 
-    await options.delegate(req, res);
+    await withAuthenticatedEffortAccess(directLoopbackOrigin(req, clientIp), () =>
+      options.delegate(req, res),
+    );
   };
 }
 

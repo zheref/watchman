@@ -140,10 +140,14 @@ test('layout customisation by keyboard persists across reload, with no flash and
   await page.keyboard.press('Space');
   await page.getByRole('button', { name: 'Move Spend up' }).focus();
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('status')).toContainText('Spend moved to position 2');
+  await expect(page.locator('[role="status"][aria-live="polite"]')).toContainText(
+    'Spend moved to position 2',
+  );
   // Focus stays on the moved row's button, so a second press keeps moving it.
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('status')).toContainText('Spend moved to position 1');
+  await expect(page.locator('[role="status"][aria-live="polite"]')).toContainText(
+    'Spend moved to position 1',
+  );
   expect(await tileTitles(page)).toEqual(['spend', 'attention', 'flow']);
 
   await page.reload();

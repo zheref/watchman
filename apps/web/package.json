@@ -3,8 +3,8 @@
   "version": "0.0.0",
   "private": true,
   "scripts": {
-    "dev": "next dev -H 127.0.0.1",
-    "build": "next build && node scripts/check-client-bundle.mjs",
+    "dev": "next dev --webpack -H 127.0.0.1",
+    "build": "next build --webpack && node scripts/check-client-bundle.mjs",
     "start": "next start -H 127.0.0.1",
     "typecheck": "next typegen && tsc --noEmit",
     "e2e": "playwright test"

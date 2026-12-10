@@ -217,8 +217,8 @@ describe('drill-downs', () => {
     );
   });
 
-  it('read-only: no form, no write control anywhere', async () => {
-    for (const page of [Home, AttentionPage, FlowPage, SpendPage, MetricsPage]) {
+  it('dashboard drill-downs have no write controls', async () => {
+    for (const page of [AttentionPage, FlowPage, SpendPage, MetricsPage]) {
       const html = await render(page);
       expect(html).not.toMatch(/<form|method="post"/i);
       // The only buttons are the layout controls; every action is a link out.
