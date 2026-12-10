@@ -11,10 +11,10 @@ export type SelectedText = {
 };
 
 export function readSelection(
-  button: HTMLElement | null,
+  menu: HTMLElement | null,
   priorFocus: HTMLElement | null,
 ): SelectedText | null {
-  const active = document.activeElement === button ? priorFocus : document.activeElement;
+  const active = menu?.contains(document.activeElement) ? priorFocus : document.activeElement;
   if (active instanceof HTMLInputElement && active.type === 'password') return null;
 
   if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
@@ -30,7 +30,7 @@ export function readSelection(
   if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
 
   const range = selection.getRangeAt(0);
-  if (button?.contains(range.startContainer) && button.contains(range.endContainer)) return null;
+  if (menu?.contains(range.startContainer) && menu.contains(range.endContainer)) return null;
 
   const text = selection.toString();
   const { startContainer, endContainer, startOffset, endOffset } = range;
@@ -41,9 +41,97 @@ export function readSelection(
         endNode: endContainer,
         start: startOffset,
         end: endOffset,
-        range,
+        range: range.cloneRange(),
       }
     : null;
+}
+
+function webLink(value: string) {
+  if (!/^https?:\/\/[^/?#\s]+/i.test(value) || /[\s\\<>"`\u0000-\u001f\u007f]/.test(value)) {
+    return null;
+  }
+  try {
+    const url = new URL(value);
+    return !url.username && !url.password ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function containingElement(node: Node) {
+  return node instanceof Element ? node : node.parentElement;
+}
+
+export function selectedLink(selected: SelectedText) {
+  const { text, startNode, endNode, start, end, range } = selected;
+  const value = text.trim();
+  if (range) {
+    const anchor = containingElement(range.commonAncestorContainer)?.closest('a[href]');
+    if (
+      anchor instanceof HTMLAnchorElement &&
+      range.toString().trim() === anchor.textContent?.trim()
+    ) {
+      return webLink(anchor.href);
+    }
+
+    // A range can enclose a link from its parent instead of starting inside its label.
+    if (startNode === endNode && startNode instanceof Element && end === start + 1) {
+      const anchor = startNode.childNodes[start];
+      if (
+        anchor instanceof HTMLAnchorElement &&
+        range.toString().trim() === anchor.textContent?.trim()
+      ) {
+        return webLink(anchor.href);
+      }
+    }
+  }
+
+  if (startNode !== endNode) return null;
+  const source = range ? startNode.textContent : (startNode as TextControl).value;
+  const before = source?.[start - 1];
+  const after = source?.[end];
+  // A valid URL can be a prefix of a longer word, host, or path. Copy only complete tokens.
+  if (
+    (before && !/\s/.test(before) && text === text.trimStart()) ||
+    (after && !/\s/.test(after) && text === text.trimEnd())
+  )
+    return null;
+  return webLink(value);
+}
+
+export function selectAllText(selected: SelectedText, surface: HTMLElement) {
+  if (!selected.range) {
+    const control = selected.startNode as TextControl;
+    control.setSelectionRange(0, control.value.length);
+    return;
+  }
+
+  const first = containingElement(selected.startNode);
+  const last = containingElement(selected.endNode);
+  const editable =
+    first instanceof HTMLElement && first.isContentEditable
+      ? first.closest('[contenteditable]:not([contenteditable="false"])')
+      : null;
+  const range = document.createRange();
+  if (editable && editable.contains(last)) {
+    range.selectNodeContents(editable);
+  } else {
+    range.selectNodeContents(document.body);
+    // The surface is the last child of the app, outside the range we select.
+    range.setEndBefore(surface);
+  }
+  document.getSelection()?.removeAllRanges();
+  document.getSelection()?.addRange(range);
+}
+
+export function clearSelectedText(selected: SelectedText) {
+  if (selected.range) {
+    document.getSelection()?.removeAllRanges();
+  } else {
+    const control = selected.startNode as TextControl;
+    const caret = control.selectionDirection === 'backward' ? selected.start : selected.end;
+    control.setSelectionRange(caret, caret);
+  }
 }
 
 export function sameSelection(a: SelectedText | null, b: SelectedText | null) {
@@ -119,16 +207,14 @@ function visiblePart(rect: Edges, viewport: Edges): Edges | null {
 
 const MARGIN = 8;
 const GAP = 6;
-const WIDTH = 108;
-const HEIGHT = 38;
+const WIDTH = 152;
+export const MENU_FRAME = 8;
+export const MENU_ROW = 34;
+export const MENU_TOUCH_ROW = 48;
 
 export type SelectionPosition = { left: number; top: number; width: number; height: number };
 
-export function placeMenu(
-  anchor: Edges,
-  viewport: Edges,
-  targetHeight = HEIGHT,
-): SelectionPosition {
+export function placeMenu(anchor: Edges, viewport: Edges, targetHeight: number): SelectionPosition {
   const width = Math.min(WIDTH, Math.max(1, viewport.right - viewport.left - MARGIN * 2));
   const height = Math.min(targetHeight, Math.max(1, viewport.bottom - viewport.top - MARGIN * 2));
   const top = anchor.top - GAP - height;
@@ -149,7 +235,7 @@ export function placeMenu(
   };
 }
 
-export function selectionPosition(selection: SelectedText) {
+export function selectionPosition(selection: SelectedText, rows: number) {
   const screen = window.visualViewport;
   const left = screen?.offsetLeft ?? 0;
   const top = screen?.offsetTop ?? 0;
@@ -168,7 +254,8 @@ export function selectionPosition(selection: SelectedText) {
     ? Array.from(selection.range.getClientRects())
     : controlRects(control!, selection.start, selection.end, bounds!);
   const anchor = rects.map((rect) => visiblePart(rect, clip)).findLast(Boolean) ?? (bounds && clip);
-  const targetHeight = window.matchMedia('(any-pointer: coarse)').matches ? 48 : HEIGHT;
+  const rowHeight = window.matchMedia('(any-pointer: coarse)').matches ? MENU_TOUCH_ROW : MENU_ROW;
+  const targetHeight = rows * rowHeight + MENU_FRAME;
   return anchor ? placeMenu(anchor, viewport, targetHeight) : null;
 }
 

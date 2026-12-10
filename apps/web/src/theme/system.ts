@@ -1,5 +1,5 @@
 import { createSystem, defaultConfig, defineConfig, defineTextStyles } from '@chakra-ui/react';
-import { ACCENTS, FONT_STACK, MONO_STACK, NEUTRALS, type Accent } from './palette';
+import { ACCENTS, FONT_STACK, HOVER_OPACITY, MONO_STACK, NEUTRALS, type Accent } from './palette';
 import { pivotRecipe } from './recipes/pivot';
 import { tileRecipe } from './recipes/tile';
 
@@ -45,6 +45,18 @@ const textStyles = defineTextStyles({
   'metro.caption': { value: { fontSize: 'sm', letterSpacing: 'wide', lineHeight: 'moderate' } },
 });
 
+const enabled = ':not(:disabled, [aria-disabled=true], [data-disabled])';
+const tileRoot = '[data-part=root][data-state]';
+const linkedTile = `${tileRoot}:is(a[href], :has([data-part=title-link][href]${enabled}))${enabled}`;
+const normalLink = `a[href]:not([data-part=pivot-link], [data-part=title-link], ${tileRoot})`;
+const enabledAction = `:is(${normalLink}, button, summary, select, textarea, input:not([type=hidden]), [role=button], [role=link])${enabled}`;
+const tileHoverOpacity = `var(--watchman-tile-hover-opacity, ${HOVER_OPACITY})`;
+
+function hoverBackground(opacity: number | string) {
+  const tint = `rgb(255 255 255 / ${opacity})`;
+  return `linear-gradient(${tint}, ${tint})`;
+}
+
 const config = defineConfig({
   globalCss: {
     'html, body': { bg: 'bg', color: 'fg', fontFamily: 'body' },
@@ -55,38 +67,25 @@ const config = defineConfig({
       _motionReduce: {
         animationDuration: '0.01ms !important',
         animationIterationCount: '1 !important',
-        transitionDuration: '0.01ms !important',
+        transitionDuration: '0s !important',
         scrollBehavior: 'auto !important',
       },
     },
-    // Brighten the background without filtering foreground text or replacing focus outlines.
-    ':is(a[href]:not([data-part=title-link]), button, summary, select, textarea, input:not([type=hidden]), [role=button]):not(:disabled):not([aria-disabled=true]):not([data-part=root] *):hover':
-      {
-        '@media (hover: hover)': {
-          boxShadow: 'inset 0 0 0 100vmax rgb(255 255 255 / 7%) !important',
-        },
-      },
-    '[data-part=root]:is(a):hover, [data-part=root]:has([data-part=title-link]):hover': {
+    // Paint the tint as a background layer so foreground text and focus are unaffected.
+    [`${enabledAction}:not(${linkedTile} [data-part=body] a[href]):hover`]: {
       '@media (hover: hover)': {
-        boxShadow: 'inset 0 0 0 100vmax rgb(255 255 255 / 7%) !important',
+        backgroundImage: `${hoverBackground(tileHoverOpacity)} !important`,
       },
     },
-    // These three accents have less contrast to spare than the rest of the palette.
-    '[data-part=root][data-state=value]:is([data-accent=teal], [data-accent=amber]):is(a:hover, :has([data-part=title-link]):hover)':
-      {
-        '@media (hover: hover)': {
-          boxShadow: 'inset 0 0 0 100vmax rgb(255 255 255 / 1%) !important',
-        },
+    [`${linkedTile}:hover`]: {
+      '@media (hover: hover)': {
+        backgroundImage: `${hoverBackground(tileHoverOpacity)}, var(--watchman-tile-pattern, none) !important`,
       },
-    '[data-part=root][data-state=value][data-accent=orange]:is(a:hover, :has([data-part=title-link]):hover)':
-      {
-        '@media (hover: hover)': {
-          boxShadow: 'inset 0 0 0 100vmax rgb(255 255 255 / 3%) !important',
-        },
-      },
-    '[data-part=root] [data-part=body] a:hover': {
-      '@media (hover: hover)': { textDecoration: 'underline' },
     },
+    [`${linkedTile}:hover:not(:has([data-part=body] a[href]:hover)) [data-part=title], ${normalLink}${enabled}:hover`]:
+      {
+        '@media (hover: hover)': { textDecoration: 'underline' },
+      },
   },
   theme: {
     tokens: {

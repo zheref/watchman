@@ -1,0 +1,1 @@
+- **Text selection**: open a Metro action menu to copy text, select all, clear the selection, or copy a selected HTTP(S) link. The menu supports touch and keyboard controls.

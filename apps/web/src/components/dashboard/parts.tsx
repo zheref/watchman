@@ -216,13 +216,12 @@ export function ScrollingTable(props: Parameters<typeof DataTable>[0]) {
   );
 }
 
-/** A link styled for the dark canvas: underlined, with a visible focus ring and a 44px row. */
+/** A link styled for the dark canvas with a visible focus ring and a 44px row. */
 export function TextLink({ href, children }: { href: string; children: ReactNode }) {
   return (
     <chakra.a
       href={href}
       color="fg"
-      textDecoration="underline"
       textUnderlineOffset="3px"
       display="inline-flex"
       alignItems="center"

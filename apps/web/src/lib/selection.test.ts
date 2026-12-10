@@ -1,6 +1,12 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { copySelection, placeMenu, readSelection, selectionPosition } from './selection';
+import {
+  copySelection,
+  placeMenu,
+  readSelection,
+  selectedLink,
+  selectionPosition,
+} from './selection';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -16,8 +22,9 @@ describe('selection positioning', () => {
       placeMenu(
         { left: 190, right: 220, top: 24, bottom: 38 },
         { left: 20, right: 220, top: 20, bottom: 85 },
+        110,
       ),
-    ).toEqual({ left: 104, top: 39, width: 108, height: 38 });
+    ).toEqual({ left: 60, top: 28, width: 152, height: 49 });
   });
 
   it('uses visual viewport coordinates and falls back to the text control bounds', () => {
@@ -33,7 +40,7 @@ describe('selection positioning', () => {
       value: { offsetLeft: 48, offsetTop: 20, width: 50, height: 45 },
     });
     try {
-      expect(selectionPosition(readSelection(null, null)!)).toEqual({
+      expect(selectionPosition(readSelection(null, null)!, 3)).toEqual({
         left: 56,
         top: 28,
         width: 34,
@@ -42,6 +49,53 @@ describe('selection positioning', () => {
     } finally {
       Reflect.deleteProperty(window, 'visualViewport');
     }
+  });
+});
+
+describe('selected links', () => {
+  it.each([
+    ['https://example.com/issue', 'https://example.com/issue'],
+    ['http://127.0.0.1:3100/local', 'http://127.0.0.1:3100/local'],
+    ['https://watchman.local/flow', 'https://watchman.local/flow'],
+    ['file:///tmp/a', null],
+    ['mailto:person@example.com', null],
+    ['javascript:alert(1)', null],
+    ['https://user:secret@example.com/issue', null],
+    ['https:///example.com', null],
+    ['https://example.com https://example.org', null],
+  ])('reads a whole URL token from a text field (%s)', (value, expected) => {
+    const input = document.createElement('input');
+    document.body.append(input);
+    input.value = `URL ${value} example`;
+    input.focus();
+    input.setSelectionRange(4, 4 + value.length);
+    expect(selectedLink(readSelection(null, null)!)).toBe(expected);
+  });
+
+  it('rejects a partial URL token even if the selected substring parses', () => {
+    const input = document.createElement('input');
+    document.body.append(input);
+    input.value = 'https://example.com/issue';
+    input.focus();
+    input.setSelectionRange(0, 19);
+    expect(selectedLink(readSelection(null, null)!)).toBeNull();
+  });
+
+  it('accepts a single whole anchor and rejects a partial, mixed, or unsafe selection', () => {
+    const paragraph = document.createElement('p');
+    paragraph.innerHTML =
+      '<a href="https://example.com/issue"><span>Public</span> issue</a> and <a href="mailto:person@example.com">Email</a>';
+    document.body.append(paragraph);
+    const [link, email] = Array.from(paragraph.children);
+    const selection = document.getSelection()!;
+    selection.selectAllChildren(link!);
+    expect(selectedLink(readSelection(null, null)!)).toBe('https://example.com/issue');
+    selection.selectAllChildren(link!.firstElementChild!);
+    expect(selectedLink(readSelection(null, null)!)).toBeNull();
+    selection.selectAllChildren(email!);
+    expect(selectedLink(readSelection(null, null)!)).toBeNull();
+    selection.selectAllChildren(paragraph);
+    expect(selectedLink(readSelection(null, null)!)).toBeNull();
   });
 });
 

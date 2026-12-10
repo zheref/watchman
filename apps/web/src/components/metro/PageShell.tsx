@@ -19,7 +19,7 @@ export function PageShell({ header, children, footer }: PageShellProps) {
   return (
     // `clip`, not `hidden`: entrance animations (the pivot title slides in from the right) never
     // open a sideways scroll, and no scroll container is created.
-    <chakra.div minHeight="100dvh" bg="bg" color="fg" overflowX="clip">
+    <chakra.div minHeight="100dvh" bg="bg" color="fg" overflowX="clip" containerType="inline-size">
       <chakra.a
         href="#main"
         position="absolute"
@@ -41,9 +41,20 @@ export function PageShell({ header, children, footer }: PageShellProps) {
         Skip to content
       </chakra.a>
       <chakra.div
-        maxWidth="96rem"
+        css={{
+          '--metro-page-max': '96rem',
+          '--metro-page-padding': {
+            base: '{spacing.4}',
+            md: '{spacing.10}',
+            xl: '{spacing.16}',
+          },
+          '--metro-page-width': '100cqw',
+          '--metro-page-inset':
+            'max(var(--metro-page-padding), calc((var(--metro-page-width) - var(--metro-page-max)) / 2 + var(--metro-page-padding)))',
+        }}
+        maxWidth="var(--metro-page-max)"
         mx="auto"
-        px={{ base: '4', md: '10', xl: '16' }}
+        px="var(--metro-page-padding)"
         pt={{ base: '6', md: '10' }}
         pb="16"
       >

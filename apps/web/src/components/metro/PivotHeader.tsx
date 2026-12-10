@@ -1,9 +1,10 @@
 'use client';
 
 import { chakra } from '@chakra-ui/react';
+import { HorizontalLoop } from './HorizontalLoop';
 import { useSlots } from './use-slots';
 
-type PivotSlot = 'root' | 'eyebrow' | 'title' | 'list' | 'item' | 'link';
+type PivotSlot = 'root' | 'eyebrow' | 'title' | 'link';
 
 export interface PivotItem {
   label: string;
@@ -41,21 +42,19 @@ export function PivotHeader({
         {title}
       </chakra.h1>
       {items.length === 0 ? null : (
-        <chakra.nav aria-label={navLabel}>
-          <chakra.ul css={styles.list}>
-            {items.map((item) => (
-              <chakra.li key={item.href} css={styles.item}>
-                <chakra.a
-                  css={styles.link}
-                  href={item.href}
-                  aria-current={item.current === true ? 'page' : undefined}
-                >
-                  {item.label}
-                </chakra.a>
-              </chakra.li>
-            ))}
-          </chakra.ul>
-        </chakra.nav>
+        <HorizontalLoop label={navLabel} navigation gap={{ base: '5', md: '8' }}>
+          {items.map((item) => (
+            <chakra.a
+              key={item.href}
+              css={styles.link}
+              href={item.href}
+              data-part="pivot-link"
+              aria-current={item.current === true ? 'page' : undefined}
+            >
+              {item.label}
+            </chakra.a>
+          ))}
+        </HorizontalLoop>
       )}
     </chakra.header>
   );

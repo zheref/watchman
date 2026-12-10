@@ -43,7 +43,10 @@ async function expectMenuInViewport(page: Page) {
   expect(box!.y + box!.height).toBeLessThanOrEqual(viewport.height);
 }
 
-test('arrow cursor, hover feedback, focus, and editing work together', async ({ page }) => {
+test('arrow cursor, hover feedback, focus, and editing work together', async ({
+  browserName,
+  page,
+}) => {
   await page.goto('/');
   const search = page.getByLabel('Search efforts');
   const button = page.getByRole('button', { name: 'Customise tiles' });
@@ -59,16 +62,18 @@ test('arrow cursor, hover feedback, focus, and editing work together', async ({ 
   await search.fill('shell');
   await expect(search).toHaveValue('shell');
   await search.clear();
-  const normal = await button.evaluate((el) => getComputedStyle(el).boxShadow);
+  const normal = await button.evaluate((el) => getComputedStyle(el).backgroundImage);
   await button.hover();
-  await expect.poll(() => button.evaluate((el) => getComputedStyle(el).boxShadow)).not.toBe(normal);
+  await expect
+    .poll(() => button.evaluate((el) => getComputedStyle(el).backgroundImage))
+    .not.toBe(normal);
   await button.click();
   await expect(page.getByRole('button', { name: 'Move Attention up' })).toHaveCSS(
     'cursor',
     'default',
   );
   await page.getByRole('button', { name: 'Done customising' }).focus();
-  await page.keyboard.press('Tab');
+  await page.keyboard.press(browserName === 'webkit' ? 'Alt+Tab' : 'Tab');
   await expect(page.getByRole('checkbox', { name: 'Show Attention' })).toBeFocused();
 });
 
@@ -76,9 +81,11 @@ test('stretched dashboard tile lights up without stealing its inner link', async
   await page.goto('/');
   const tile = page.locator('[data-tile-slot="attention"] [data-part="root"]');
   const inner = tile.locator('[data-part="body"] a').first();
-  const normal = await tile.evaluate((el) => getComputedStyle(el).boxShadow);
+  const normal = await tile.evaluate((el) => getComputedStyle(el).backgroundImage);
   await inner.hover();
-  await expect.poll(() => tile.evaluate((el) => getComputedStyle(el).boxShadow)).not.toBe(normal);
+  await expect
+    .poll(() => tile.evaluate((el) => getComputedStyle(el).backgroundImage))
+    .not.toBe(normal);
   const href = await inner.getAttribute('href');
   expect(href).toBeTruthy();
   expect(
@@ -103,9 +110,9 @@ test('pointer drag selects ordinary text and copies exactly that selection', asy
   await page.mouse.up();
   const selection = await page.evaluate(() => window.getSelection()?.toString() ?? '');
   expect(selection.length).toBeGreaterThan(0);
-  await expect(page.getByRole('button', { name: 'Copy selection' })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: 'Copy', exact: true })).toBeVisible();
   await expectMenuInViewport(page);
-  await page.getByRole('button', { name: 'Copy selection' }).click();
+  await page.getByRole('menuitem', { name: 'Copy', exact: true }).click();
   await expect.poll(() => copiedText(page)).toBe(selection);
   await expect(page.getByRole('status').filter({ hasText: 'Copied' })).toBeVisible();
 });
@@ -126,9 +133,9 @@ test.describe('mobile selection', () => {
       el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch' }));
       return selected.toString();
     });
-    await expect(page.getByRole('button', { name: 'Copy selection' })).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: 'Copy', exact: true })).toBeVisible();
     await expectMenuInViewport(page);
-    await page.getByRole('button', { name: 'Copy selection' }).tap();
+    await page.getByRole('menuitem', { name: 'Copy', exact: true }).tap();
     await expect.poll(() => copiedText(page)).toBe(selection);
   });
 });
@@ -169,7 +176,7 @@ test('Select All copies page text while the Copy popup is already open', async (
   await footer.scrollIntoViewIfNeeded();
   await footer.evaluate((element) => window.getSelection()?.selectAllChildren(element));
 
-  const menu = page.getByRole('button', { name: 'Copy selection' });
+  const menu = page.getByRole('menuitem', { name: 'Copy', exact: true });
   await menu.click();
   await expect(page.getByRole('status').filter({ hasText: 'Copied' })).toBeVisible();
 
@@ -177,11 +184,73 @@ test('Select All copies page text while the Copy popup is already open', async (
   const selected = await page.evaluate(() => window.getSelection()?.toString() ?? '');
   expect(selected).toContain('ALMIGHTY');
   expect(selected).toContain('Dashboard figures are read-only.');
-  expect(selected).not.toMatch(/Copy|Copied/);
+  expect(selected).not.toMatch(/Copy|Copied|Select all|Clear selection/);
 
   await expect(menu).toBeVisible();
   await menu.click();
   await expect.poll(() => copiedText(page)).toBe(selected);
+});
+
+test('copies a selected link, selects page text, and clears without navigating', async ({
+  page,
+}) => {
+  await stubClipboard(page);
+  await page.goto('/');
+  const link = page.getByRole('link', { name: 'Attention details' });
+  await link.scrollIntoViewIfNeeded();
+  const href = await link.evaluate((element) => {
+    window.getSelection()?.selectAllChildren(element);
+    return (element as HTMLAnchorElement).href;
+  });
+  const menu = page.getByRole('menu', { name: 'Text selection' });
+  await menu.getByRole('menuitem', { name: 'Copy link' }).click();
+  await expect.poll(() => copiedText(page)).toBe(href);
+  await expect(page.getByRole('status').filter({ hasText: 'Link copied' })).toBeVisible();
+  await expect(page).toHaveURL('/');
+
+  await menu.getByRole('menuitem', { name: 'Select all' }).click();
+  const selection = await page.evaluate(() => window.getSelection()?.toString() ?? '');
+  expect(selection).toContain('ALMIGHTY');
+  expect(selection).not.toMatch(/Copy|Link copied|Select all|Clear selection/);
+  await expect(menu.getByRole('menuitem', { name: 'Copy link' })).toBeHidden();
+  await menu.getByRole('menuitem', { name: 'Clear selection' }).click();
+  expect(await page.evaluate(() => window.getSelection()?.isCollapsed)).toBe(true);
+  await expect(menu).toBeHidden();
+});
+
+test('opens and traverses the menu over a text field using the keyboard', async ({ page }) => {
+  await stubClipboard(page);
+  await page.goto('/');
+  const search = page.getByLabel('Search efforts');
+  await search.fill('exact search');
+  await search.evaluate((element) => (element as HTMLInputElement).setSelectionRange(0, 5));
+  const menu = page.getByRole('menu', { name: 'Text selection' });
+  await expect(menu).toBeVisible();
+  const copy = menu.getByRole('menuitem', { name: 'Copy', exact: true });
+
+  await page.keyboard.press('Shift+F10');
+  await expect(copy).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(menu.getByRole('menuitem', { name: 'Select all' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect
+    .poll(() => search.evaluate((element) => (element as HTMLInputElement).selectionEnd))
+    .toBe(12);
+  await page.keyboard.press('ArrowUp');
+  await expect(copy).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect.poll(() => copiedText(page)).toBe('exact search');
+
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  await expect(search).toBeFocused();
+  await page.keyboard.press('Shift+F10');
+  await expect(copy).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(menu.getByRole('menuitem', { name: 'Clear selection' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(search).toBeFocused();
+  await expect(menu).toBeHidden();
 });
 
 test('dragging over the same text reopens Copy after Escape', async ({ page }) => {
@@ -199,7 +268,7 @@ test('dragging over the same text reopens Copy after Escape', async ({ page }) =
   }
 
   await dragHeading();
-  const menu = page.getByRole('button', { name: 'Copy selection' });
+  const menu = page.getByRole('menuitem', { name: 'Copy', exact: true });
   await expect(menu).toBeVisible();
   const selected = await page.evaluate(() => window.getSelection()?.toString());
   expect(selected).toBeTruthy();

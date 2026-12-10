@@ -1,5 +1,5 @@
 import { defineSlotRecipe } from '@chakra-ui/react';
-import { ACCENT_NAMES, type Accent } from '../palette';
+import { ACCENT_NAMES, HOVER_OPACITY, TILE_HOVER_OPACITY } from '../palette';
 
 /**
  * The Metro tile: a flat, square, single-colour block on the grid. Sizes follow the Modern UI
@@ -8,8 +8,16 @@ import { ACCENT_NAMES, type Accent } from '../palette';
  * in the footer slot.
  */
 const accentVariants = Object.fromEntries(
-  ACCENT_NAMES.map((name) => [name, { root: { bg: `tile.${name}` } }]),
-) as Record<Accent, { root: { bg: string } }>;
+  ACCENT_NAMES.map((name) => [
+    name,
+    {
+      root: {
+        bg: `tile.${name}`,
+        '--watchman-tile-hover-opacity': TILE_HOVER_OPACITY[name] ?? HOVER_OPACITY,
+      },
+    },
+  ]),
+);
 
 export const tileRecipe = defineSlotRecipe({
   className: 'metro-tile',
@@ -50,7 +58,6 @@ export const tileRecipe = defineSlotRecipe({
         outlineColor: 'focusRing',
         outlineOffset: '3px',
       },
-      _hover: { '& [data-part=title]': { textDecoration: 'underline' } },
     },
     header: {
       display: 'flex',
@@ -126,8 +133,10 @@ export const tileRecipe = defineSlotRecipe({
       noData: {
         root: {
           bg: 'tile.noData',
-          backgroundImage:
+          '--watchman-tile-hover-opacity': HOVER_OPACITY,
+          '--watchman-tile-pattern':
             'repeating-linear-gradient(135deg, transparent 0 12px, {colors.tile.noDataStripe} 12px 24px)',
+          backgroundImage: 'var(--watchman-tile-pattern)',
         },
         value: { fontSize: '2xl', fontWeight: 'normal' },
       },

@@ -1,24 +1,45 @@
 'use client';
 
 import { chakra } from '@chakra-ui/react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   EFFORT_STATUSES,
   EFFORT_TYPES,
   type Effort,
   type EffortSnapshot,
-  type EffortStatus,
+  type EffortSourceHealth,
 } from '@/lib/efforts';
+import { HorizontalLoop } from '@/components/metro/HorizontalLoop';
+import { effortStatusStyles, FamilyGlyph, StaleFlag, StatusGlyph } from './EffortGlyph';
+import { orderFamilies, readFamilyOrder, saveFamilyOrder, type FamilyOrder } from './familyOrder';
 
-const colors: Record<EffortStatus, string> = {
-  pending: '#556677',
-  ongoing: '#0063B1',
-  blocked: '#A20025',
-  'in-review': '#76608A',
-  finished: '#007A00',
-  delivered: '#00827F',
-  cancelled: '#825A2C',
+const tileFocus = {
+  outline: '3px solid',
+  outlineColor: 'focusRing',
+  outlineOffset: '-4px',
+} as const;
+const sourceTints: Record<EffortSourceHealth['status'], string> = {
+  healthy: '#a6e4af',
+  degraded: '#ffd391',
+  disabled: '#c4c4c4',
 };
+
+function Dot({ color, hollow = false }: { color: string; hollow?: boolean }) {
+  return (
+    <chakra.span
+      display="inline-block"
+      width="7px"
+      height="7px"
+      flexShrink="0"
+      border="1.5px solid"
+      borderColor={color}
+      bg={hollow ? 'transparent' : color}
+      borderRadius="50%"
+      aria-hidden="true"
+    />
+  );
+}
+
 const glyphs: Record<string, string> = {
   issue: '◉',
   'pull-request': '⑂',
@@ -375,11 +396,13 @@ function Actions({
 
 function EffortCard({
   effort,
+  familyName,
   canWrite,
   canWriteCode,
   onDone,
 }: {
   effort: Effort;
+  familyName: string;
   canWrite: boolean;
   canWriteCode: boolean;
   onDone: (runId?: string) => void;
@@ -387,26 +410,57 @@ function EffortCard({
   const time = localTime(effort.updatedAt);
   return (
     <chakra.article
-      bg="#222"
-      borderLeft="4px solid"
-      borderColor={colors[effort.status]}
+      bg="bg.panel"
+      borderLeft="3px solid"
+      borderColor={effortStatusStyles[effort.status].rail}
       p="4"
       minWidth="0"
     >
-      <chakra.div display="flex" justifyContent="space-between" gap="3" alignItems="start">
-        <chakra.div minWidth="0">
-          <chakra.p color="#b8b8b8" fontSize="sm" textTransform="uppercase" letterSpacing="0.06em">
-            <span aria-hidden="true">{glyphs[effort.type] ?? '◇'} </span>
-            {label(effort.type)} · {effort.repository}
+      <chakra.div display="flex" alignItems="start" gap="2" flexWrap="wrap">
+        <chakra.div flex="1 1 12rem" minWidth="0">
+          <chakra.p
+            display="flex"
+            flexWrap="wrap"
+            alignItems="center"
+            columnGap="2"
+            rowGap="1"
+            color="fg.muted"
+            fontSize="sm"
+            lineHeight="short"
+            overflowWrap="anywhere"
+          >
+            <chakra.span display="inline-flex" alignItems="center" gap="1.5" color="fg">
+              <FamilyGlyph family={effort.family} size={16} />
+              {familyName}
+            </chakra.span>
+            <span>
+              <span aria-hidden="true">{glyphs[effort.type] ?? '◇'} </span>
+              {label(effort.type)} · {effort.repository}
+            </span>
           </chakra.p>
-          <chakra.h3 fontSize="lg" fontWeight="semibold" overflowWrap="anywhere">
+          <chakra.h3 mt="1" fontSize="lg" fontWeight="semibold" overflowWrap="anywhere">
             {effort.number != null && `#${effort.number} · `}
             {effort.title}
           </chakra.h3>
         </chakra.div>
-        <chakra.span fontSize="sm" whiteSpace="nowrap">
+        <chakra.span
+          display="inline-flex"
+          alignItems="center"
+          gap="1.5"
+          fontSize="sm"
+          color={effortStatusStyles[effort.status].tint}
+          whiteSpace="nowrap"
+        >
+          <Dot color={effortStatusStyles[effort.status].tint} />
+          <StatusGlyph status={effort.status} size={17} />
           {label(effort.status)}
-          {effort.stale ? ' · stale' : ''}
+          {effort.stale && (
+            <>
+              {' · '}
+              <StaleFlag size={15} />
+              stale
+            </>
+          )}
         </chakra.span>
       </chakra.div>
       {effort.note && (
@@ -437,12 +491,7 @@ function EffortCard({
       </chakra.p>
       <chakra.div display="flex" gap="4" flexWrap="wrap" mt="2">
         {effort.links.map((link) => (
-          <chakra.a
-            key={`${link.label}-${link.url}`}
-            href={link.url}
-            color="#8fcaff"
-            textDecoration="underline"
-          >
+          <chakra.a key={`${link.label}-${link.url}`} href={link.url} color="#8fcaff">
             {link.label} ↗
           </chakra.a>
         ))}
@@ -460,6 +509,7 @@ function EffortCard({
 }
 
 export function EffortBoard() {
+  const id = useId();
   const requestId = useRef(0);
   const [pinnedId, setPinnedId] = useState<string>();
   const [missingExpired, setMissingExpired] = useState(false);
@@ -474,6 +524,8 @@ export function EffortBoard() {
   const [staleOnly, setStaleOnly] = useState(false);
   const [family, setFamily] = useState('all');
   const [sort, setSort] = useState('updated');
+  // Snapshot-dependent controls first render after the client has loaded its saved order.
+  const [familyOrder, setFamilyOrder] = useState<FamilyOrder>(readFamilyOrder);
   const [limit, setLimit] = useState(50);
   const [view, setView] = useState<'tiles' | 'list' | 'panorama'>('tiles');
   const refresh = useCallback(async (includeOlder: boolean, force = false) => {
@@ -552,13 +604,22 @@ export function EffortBoard() {
         ),
     [snapshot, status, type, staleOnly, family, query, sort],
   );
-  const groups = Array.from(new Set(efforts.map((e) => e.family)));
+  const families = useMemo(
+    () => (snapshot ? orderFamilies(snapshot, familyOrder) : []),
+    [snapshot, familyOrder],
+  );
+  const familyNames = new Map(families.map(({ id, name }) => [id, name]));
+  const effortsByFamily = new Map<string, Effort[]>();
+  if (view === 'panorama') {
+    for (const effort of efforts) {
+      const group = effortsByFamily.get(effort.family);
+      if (group) group.push(effort);
+      else effortsByFamily.set(effort.family, [effort]);
+    }
+  }
   const renderedCount =
     view === 'panorama'
-      ? groups.reduce(
-          (sum, group) => sum + Math.min(limit, efforts.filter((e) => e.family === group).length),
-          0,
-        )
+      ? [...effortsByFamily.values()].reduce((sum, group) => sum + Math.min(limit, group.length), 0)
       : Math.min(limit, efforts.length);
   return (
     <chakra.section aria-labelledby="efforts-heading" mb="14">
@@ -609,14 +670,20 @@ export function EffortBoard() {
             {snapshot.health.map((h) => (
               <chakra.span
                 key={h.source}
-                bg="#292929"
+                display="inline-flex"
+                alignItems="center"
+                gap="2"
+                bg="bg.panel"
                 px="3"
                 py="2"
                 fontSize="sm"
                 title={h.message}
               >
-                {h.status === 'healthy' ? '●' : '○'} {h.source}: {h.status}
-                {h.message ? ` — ${h.message}` : ''}
+                <Dot color={sourceTints[h.status]} hollow={h.status === 'disabled'} />
+                <span>
+                  {h.source}: {h.status}
+                  {h.message ? ` — ${h.message}` : ''}
+                </span>
               </chakra.span>
             ))}
           </chakra.div>
@@ -632,18 +699,31 @@ export function EffortBoard() {
                 onClick={() => setStatus(status === s ? 'active' : s)}
                 aria-pressed={status === s}
                 textAlign="left"
-                bg={colors[s]}
-                color="white"
+                bg={effortStatusStyles[s].tile}
+                color="tile.fg"
                 p="3"
                 minHeight="100px"
                 cursor="pointer"
-                outline={status === s ? '3px solid white' : undefined}
-                outlineOffset="-4px"
+                border="2px solid transparent"
+                _pressed={{ borderColor: 'fg' }}
+                _focusVisible={tileFocus}
               >
-                <chakra.span display="block" fontSize="3xl" fontWeight="light">
+                <chakra.span
+                  display="flex"
+                  alignItems="center"
+                  justifyContent="space-between"
+                  gap="2"
+                  fontSize="3xl"
+                  fontWeight="light"
+                  lineHeight="short"
+                >
                   {snapshot.efforts.filter((e) => e.status === s).length}
+                  <StatusGlyph status={s} size={24} />
                 </chakra.span>
-                <chakra.span fontSize="sm">{label(s)}</chakra.span>
+                <chakra.span display="flex" alignItems="center" gap="1.5" mt="1" fontSize="sm">
+                  <Dot color={effortStatusStyles[s].tint} />
+                  {label(s)}
+                </chakra.span>
               </chakra.button>
             ))}
           </chakra.div>
@@ -655,6 +735,7 @@ export function EffortBoard() {
               {pinnedRun ? (
                 <EffortCard
                   effort={pinnedRun}
+                  familyName={familyNames.get(pinnedRun.family) ?? pinnedRun.family}
                   canWrite={snapshot.access?.canWrite === true}
                   canWriteCode={snapshot.access?.canWriteCode === true}
                   onDone={(runId) => {
@@ -674,32 +755,98 @@ export function EffortBoard() {
               )}
             </chakra.section>
           )}
-          <chakra.h3 fontSize="2xl" fontWeight="light" mb="3">
-            project families
-          </chakra.h3>
-          <chakra.div display="flex" overflowX="auto" gap="2" pb="3" mb="6">
-            {snapshot.families.map((f) => (
+          <chakra.div
+            display="flex"
+            alignItems="end"
+            justifyContent="space-between"
+            flexWrap="wrap"
+            gap="2"
+            mb="3"
+          >
+            <chakra.h3 textStyle="metro.subheader">project families</chakra.h3>
+            <chakra.div display="flex" alignItems="center" flexWrap="wrap" gap="2">
+              <chakra.span id={`${id}-sort-families`} fontSize="sm" color="fg.muted">
+                Sort project families
+              </chakra.span>
+              <chakra.select
+                css={control}
+                aria-labelledby={`${id}-sort-families`}
+                value={familyOrder}
+                onChange={(e) => {
+                  const order = e.target.value === 'name' ? 'name' : 'activity';
+                  setFamilyOrder(order);
+                  saveFamilyOrder(order);
+                }}
+              >
+                <option value="activity">Latest activity</option>
+                <option value="name">A–Z</option>
+              </chakra.select>
+            </chakra.div>
+          </chakra.div>
+          <HorizontalLoop label="Project families" gap="2" mb="6" resetKey={familyOrder}>
+            {families.map((f) => (
               <chakra.button
                 key={f.id}
-                minWidth="180px"
-                minHeight="100px"
+                width="240px"
+                minHeight="120px"
+                alignSelf="stretch"
+                display="flex"
+                flexDirection="column"
+                alignItems="start"
+                justifyContent="space-between"
+                gap="2"
                 textAlign="left"
                 p="4"
-                bg={family === f.id ? '#0050EF' : '#303030'}
+                bg="bg.panel"
+                color="fg"
+                _pressed={{ bg: 'tile.cobalt' }}
+                _focusVisible={tileFocus}
                 cursor="pointer"
+                aria-label={f.name}
+                aria-describedby={`${id}-family-${f.id}`}
                 aria-pressed={family === f.id}
                 onClick={() => setFamily(family === f.id ? 'all' : f.id)}
               >
-                <chakra.span display="block" fontSize="xl">
+                <chakra.span
+                  display="flex"
+                  alignItems="center"
+                  gap="2.5"
+                  minWidth="0"
+                  textStyle="metro.title"
+                  overflowWrap="anywhere"
+                >
+                  <FamilyGlyph family={f.id} size={25} />
                   {f.name}
                 </chakra.span>
-                <chakra.span fontSize="sm">
-                  {f.repositories.length} repositories ·{' '}
-                  {snapshot.efforts.filter((e) => e.family === f.id).length} efforts
+                <chakra.span
+                  id={`${id}-family-${f.id}`}
+                  display="grid"
+                  gap="0.5"
+                  fontSize="sm"
+                  lineHeight="short"
+                >
+                  <span>
+                    {f.repositories.length}{' '}
+                    {f.repositories.length === 1 ? 'repository' : 'repositories'}
+                    {' · '}
+                    {f.count} {f.count === 1 ? 'effort' : 'efforts'}
+                  </span>
+                  <span>
+                    {f.latest ? (
+                      <>
+                        Latest{' '}
+                        <chakra.time whiteSpace="nowrap" dateTime={f.latest.timestamp}>
+                          {localTime(f.latest.timestamp).absolute}
+                        </chakra.time>
+                      </>
+                    ) : (
+                      'No activity'
+                    )}
+                  </span>
                 </chakra.span>
               </chakra.button>
             ))}
-          </chakra.div>
+          </HorizontalLoop>
           <chakra.div display="flex" gap="2" flexWrap="wrap" mb="5">
             <chakra.input
               css={control}
@@ -738,10 +885,14 @@ export function EffortBoard() {
             </chakra.select>
             <chakra.button
               css={control}
+              display="inline-flex"
+              alignItems="center"
+              gap="1.5"
               cursor="pointer"
               aria-pressed={staleOnly}
               onClick={() => setStaleOnly(!staleOnly)}
             >
+              <StaleFlag />
               Stale · {snapshot.efforts.filter((e) => e.stale).length}
             </chakra.button>
             <chakra.select
@@ -771,36 +922,42 @@ export function EffortBoard() {
             {efforts.length === 1 ? 'effort' : 'efforts'}
           </chakra.p>
           {view === 'panorama' ? (
-            <chakra.div
-              display="flex"
-              overflowX="auto"
+            <HorizontalLoop
+              label="Efforts grouped by family"
               gap="3"
-              pb="4"
-              aria-label="Efforts grouped by family"
+              resetKey={familyOrder}
+              controlsBefore
             >
-              {groups.map((group) => (
-                <chakra.section
-                  key={group}
-                  minWidth={{ base: '85%', md: '320px' }}
-                  maxWidth="380px"
-                  bg="#191f2b"
-                  p="3"
-                >
-                  <chakra.h3 fontSize="2xl" fontWeight="light" mb="3">
-                    {snapshot.families.find((f) => f.id === group)?.name ?? group}{' '}
-                    <chakra.span color="#b8b8b8" fontSize="sm">
-                      {Math.min(limit, efforts.filter((e) => e.family === group).length)} of{' '}
-                      {efforts.filter((e) => e.family === group).length} efforts
-                    </chakra.span>
-                  </chakra.h3>
-                  <chakra.div display="grid" gap="2">
-                    {efforts
-                      .filter((e) => e.family === group)
-                      .slice(0, limit)
-                      .map((e) => (
+              {families.flatMap((group) => {
+                const groupEfforts = effortsByFamily.get(group.id);
+                if (!groupEfforts) return [];
+                return (
+                  <chakra.section
+                    key={group.id}
+                    width={{ base: 'min(85dvw, 380px)', md: 'min(30vw, 380px)' }}
+                    minWidth={{ md: '320px' }}
+                    bg="#191f2b"
+                    p="3"
+                  >
+                    <chakra.h3
+                      display="flex"
+                      alignItems="center"
+                      gap="2.5"
+                      textStyle="metro.subheader"
+                    >
+                      <FamilyGlyph family={group.id} size={24} />
+                      <chakra.span overflowWrap="anywhere">{group.name}</chakra.span>
+                    </chakra.h3>
+                    <chakra.p color="fg.muted" fontSize="sm" mb="3">
+                      {Math.min(limit, groupEfforts.length)} of {groupEfforts.length}{' '}
+                      {groupEfforts.length === 1 ? 'effort' : 'efforts'}
+                    </chakra.p>
+                    <chakra.div display="grid" gap="2">
+                      {groupEfforts.slice(0, limit).map((e) => (
                         <EffortCard
                           key={e.id}
                           effort={e}
+                          familyName={group.name}
                           canWrite={snapshot.access?.canWrite === true}
                           canWriteCode={snapshot.access?.canWriteCode === true}
                           onDone={(runId) => {
@@ -812,10 +969,11 @@ export function EffortBoard() {
                           }}
                         />
                       ))}
-                  </chakra.div>
-                </chakra.section>
-              ))}
-            </chakra.div>
+                    </chakra.div>
+                  </chakra.section>
+                );
+              })}
+            </HorizontalLoop>
           ) : (
             <chakra.div
               display="grid"
@@ -834,6 +992,7 @@ export function EffortBoard() {
                 <EffortCard
                   key={e.id}
                   effort={e}
+                  familyName={familyNames.get(e.family) ?? e.family}
                   canWrite={snapshot.access?.canWrite === true}
                   canWriteCode={snapshot.access?.canWriteCode === true}
                   onDone={(runId) => {
@@ -848,7 +1007,7 @@ export function EffortBoard() {
             </chakra.div>
           )}
           {(view === 'panorama'
-            ? groups.some((group) => efforts.filter((e) => e.family === group).length > limit)
+            ? [...effortsByFamily.values()].some((group) => group.length > limit)
             : efforts.length > limit) && (
             <chakra.button
               css={control}

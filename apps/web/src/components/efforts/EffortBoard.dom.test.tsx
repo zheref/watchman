@@ -78,6 +78,7 @@ async function load() {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  window.localStorage.clear();
   vi.restoreAllMocks();
 });
 describe('interactive efforts', () => {
@@ -181,6 +182,66 @@ describe('interactive efforts', () => {
     await change(container.querySelector('[aria-label="Search efforts"]')!, '#999');
     expect(container.textContent).toContain('Other family');
     expect(container.textContent).not.toContain('First 0');
+  });
+  it('orders families by unfiltered snapshot activity and restores alphabetical order', async () => {
+    const orderedSnapshot = {
+      ...snapshot,
+      families: [
+        { id: 'almighty', name: 'Almighty', repositories: [] },
+        { id: 'anteiku', name: 'Anteiku', repositories: [] },
+        { id: 'kro', name: 'Kro', repositories: ['repo'] },
+        { id: 'filo', name: 'Filo', repositories: ['repo'] },
+      ],
+      efforts: [
+        { ...snapshot.efforts[0], id: 'a', family: 'kro', title: 'Alpha' },
+        { ...snapshot.efforts[0], id: 'b', family: 'filo', title: 'Zulu' },
+        {
+          ...snapshot.efforts[1],
+          family: 'kro',
+          title: 'Recently delivered',
+          status: 'delivered',
+          updatedAt: '2026-12-10T12:00:00Z',
+        },
+        { ...snapshot.efforts[0], id: 'c', family: 'anteiku', updatedAt: 'invalid' },
+      ],
+    };
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => orderedSnapshot,
+    } as Response);
+    const familyTiles = () =>
+      Array.from(
+        container.querySelectorAll('[aria-label="Project families"] button[aria-pressed]'),
+        (button) => button.getAttribute('aria-label'),
+      );
+    const groupNames = () =>
+      Array.from(
+        container.querySelectorAll('[aria-label="Efforts grouped by family"] section > h3'),
+        (heading) => heading.textContent,
+      );
+
+    await load();
+    expect(familyTiles()).toEqual(['Kro', 'Filo', 'Almighty', 'Anteiku']);
+    expect(container.querySelector('[aria-label="Kro"] time')?.getAttribute('datetime')).toBe(
+      '2026-12-10T12:00:00Z',
+    );
+    expect(container.querySelector('[aria-label="Anteiku"]')?.textContent).toContain('No activity');
+    expect(container.textContent).not.toContain('Recently delivered');
+    await click(button('Family panorama'));
+    await change(container.querySelector('[aria-label="Sort efforts"]')!, 'title');
+    expect(groupNames()).toEqual(['Kro', 'Filo', 'Anteiku']);
+
+    const order = [...container.querySelectorAll('select')].find((select) =>
+      [...select.options].some((option) => option.text === 'A–Z'),
+    )!;
+    await change(order, 'name');
+    expect(familyTiles()).toEqual(['Almighty', 'Anteiku', 'Filo', 'Kro']);
+    expect(groupNames()).toEqual(['Anteiku', 'Filo', 'Kro']);
+
+    await act(async () => root.unmount());
+    container.remove();
+    await load();
+    expect(familyTiles()).toEqual(['Almighty', 'Anteiku', 'Filo', 'Kro']);
   });
   it('shows action validation next to persistent field labels', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue({

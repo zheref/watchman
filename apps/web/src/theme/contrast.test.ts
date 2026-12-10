@@ -3,8 +3,10 @@ import {
   AA_NORMAL,
   ACCENTS,
   ACCENT_NAMES,
+  HOVER_OPACITY,
   NEUTRALS,
   TILE_FG,
+  TILE_HOVER_OPACITY,
   contrastRatio,
   luminance,
 } from './palette';
@@ -12,6 +14,17 @@ import {
 describe('contrast (WCAG 2.x AA, 4.5:1 for normal text)', () => {
   it.each(ACCENT_NAMES)('white tile text on the %s accent passes', (name) => {
     expect(contrastRatio(TILE_FG, ACCENTS[name])).toBeGreaterThanOrEqual(AA_NORMAL);
+  });
+
+  it.each(ACCENT_NAMES)('white tile text on the hovered %s accent passes', (name) => {
+    const opacity = TILE_HOVER_OPACITY[name] ?? HOVER_OPACITY;
+    const channels = [1, 3, 5].map((offset) => {
+      const base = Number.parseInt(ACCENTS[name].slice(offset, offset + 2), 16);
+      return Math.ceil(base + (255 - base) * opacity)
+        .toString(16)
+        .padStart(2, '0');
+    });
+    expect(contrastRatio(TILE_FG, `#${channels.join('')}`)).toBeGreaterThanOrEqual(AA_NORMAL);
   });
 
   it.each([

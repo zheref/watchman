@@ -6,7 +6,7 @@ import { defineSlotRecipe } from '@chakra-ui/react';
  */
 export const pivotRecipe = defineSlotRecipe({
   className: 'metro-pivot',
-  slots: ['root', 'eyebrow', 'title', 'list', 'item', 'link'],
+  slots: ['root', 'eyebrow', 'title', 'link'],
   base: {
     root: { display: 'flex', flexDirection: 'column', gap: '2', pb: '6' },
     eyebrow: {
@@ -30,16 +30,6 @@ export const pivotRecipe = defineSlotRecipe({
         animationFillMode: 'backwards',
       },
     },
-    list: {
-      display: 'flex',
-      flexWrap: 'wrap',
-      columnGap: { base: '5', md: '8' },
-      rowGap: '1',
-      listStyle: 'none',
-      m: '0',
-      p: '0',
-    },
-    item: { m: '0' },
     link: {
       display: 'inline-flex',
       alignItems: 'center',
