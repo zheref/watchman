@@ -167,6 +167,22 @@ describe('SelectionMenu', () => {
     expect(popup()).toBeNull();
   });
 
+  it('keeps an escaped selection dismissed until the user selects it again', async () => {
+    await flush(() => select());
+    await flush(() => key('Escape'));
+    await flush(() => window.dispatchEvent(new Event('scroll')));
+    expect(popup()).toBeNull();
+
+    await flush(() => {
+      pointer(control('p'), 'pointerdown');
+      document.getSelection()?.collapse(text(), 4);
+    });
+    await flush(() => select());
+    expect(popup()).toBeNull();
+    await flush(() => pointer(window, 'pointerup'));
+    expect(popup()).not.toBeNull();
+  });
+
   it('announces copy failures, supports retry, and ignores a superseded result', async () => {
     writeText.mockRejectedValueOnce(new Error('permission denied'));
     await flush(() => select());

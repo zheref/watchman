@@ -74,6 +74,15 @@ export function SelectionMenu() {
       if (!frame) frame = window.requestAnimationFrame(sync);
     }
 
+    function selectionChanged() {
+      // A drag can select the same range again before the menu is allowed to reopen.
+      if (pointer != null && dismissed) {
+        const next = readSelection(button.current, returnFocus.current);
+        if (!sameSelection(next, dismissed)) dismissed = null;
+      }
+      schedule();
+    }
+
     function isButton(target: EventTarget | null) {
       return target instanceof Node && button.current?.contains(target);
     }
@@ -114,8 +123,8 @@ export function SelectionMenu() {
       if (active.current) dismiss();
     }
 
-    document.addEventListener('selectionchange', schedule, options);
-    document.addEventListener('select', schedule, options);
+    document.addEventListener('selectionchange', selectionChanged, options);
+    document.addEventListener('select', selectionChanged, options);
     document.addEventListener('keyup', schedule, options);
     document.addEventListener('input', schedule, options);
     document.addEventListener('pointerdown', pointerDown, options);

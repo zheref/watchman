@@ -183,3 +183,30 @@ test('Select All copies page text while the Copy popup is already open', async (
   await menu.click();
   await expect.poll(() => copiedText(page)).toBe(selected);
 });
+
+test('dragging over the same text reopens Copy after Escape', async ({ page }) => {
+  await page.goto('/');
+  const heading = page.getByRole('heading', { name: 'efforts' });
+  await heading.scrollIntoViewIfNeeded();
+  const box = (await heading.boundingBox())!;
+  const y = box.y + box.height / 2;
+
+  async function dragHeading() {
+    await page.mouse.move(box.x + 2, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + Math.min(box.width - 2, 100), y, { steps: 12 });
+    await page.mouse.up();
+  }
+
+  await dragHeading();
+  const menu = page.getByRole('button', { name: 'Copy selection' });
+  await expect(menu).toBeVisible();
+  const selected = await page.evaluate(() => window.getSelection()?.toString());
+  expect(selected).toBeTruthy();
+
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  await dragHeading();
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(selected);
+  await expect(menu).toBeVisible();
+});
