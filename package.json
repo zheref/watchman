@@ -29,6 +29,7 @@
     "lan:stop": "node scripts/lan/cli.ts stop",
     "lan:status": "node scripts/lan/cli.ts status",
     "lan:logs": "node scripts/lan/cli.ts logs",
+    "lan:verify-https": "node scripts/lan/verify-https.ts",
     "lan:update": "node scripts/lan/cli.ts update",
     "lan:uninstall": "node scripts/lan/cli.ts uninstall"
   },

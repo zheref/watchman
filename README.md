@@ -367,6 +367,44 @@ rebuilds and restarts a loaded service. Reinstall from the permanent checkout be
 retiring a worktree. VS Code and Zed expose these tasks. Stop the agent before launching
 the VS Code loopback debugger on the same port.
 
+### Verify LAN HTTPS from Node
+
+From the Watchman checkout, run the probe with the issuing CA certificate bundle in PEM format.
+
+```sh
+npm run lan:verify-https -- --ca /path/to/issuing-ca.pem
+```
+
+The probe reads the configured IPv4 address and TLS port from `~/.config/watchman/lan.env`.
+Use `WATCHMAN_LAN_ENV_FILE` to select a different LAN configuration file. On a
+separate client, its copy only needs the LAN host, port and TLS settings, with
+no password or private key material. The probe connects directly to the HTTPS
+listener, validates the chain and IP subject alternative name against the
+supplied CA, and succeeds when an unauthenticated request to `/` receives
+HTTP 401 with a Basic challenge.
+
+For another Node client that uses Node's default trust store, add the CA for
+that invocation by setting `NODE_EXTRA_CA_CERTS` before Node starts.
+
+```sh
+NODE_EXTRA_CA_CERTS=/path/to/issuing-ca.pem node path/to/client.mjs
+```
+
+If OpenSSL 3 reports `permitted subtree violation` for a leaf with a numeric
+common name and an IP-only subject alternative name, check the issuing CA's DNS
+name constraints. OpenSSL 3 can evaluate the numeric common name against the DNS
+constraints in this case. Reissue the leaf with only an organization (`O`) in
+the subject, omitting the common name (`CN`). Keep the reserved IPv4 address
+as an `IP` subject alternative name allowed by the CA, then restart Watchman
+and rerun the probe.
+
+Watchman blocks the client IP for 60 seconds after five failed Basic logins
+within five minutes and returns HTTP 429 with `Retry-After`. If a browser keeps
+reusing stale credentials, close its private windows, wait for the block to
+expire, then open a fresh private window. Use the current
+`WATCHMAN_LAN_USER` and `WATCHMAN_LAN_PASSWORD` from the owner-only
+`~/.config/watchman/lan.env` on the server.
+
 ## The MCP server
 
 `packages/mcp` lets agents read the dashboard's four views through the

@@ -1,0 +1,1 @@
+- Added a strict Node HTTPS check for the LAN dashboard using an explicit CA PEM and the unauthenticated Basic challenge.
