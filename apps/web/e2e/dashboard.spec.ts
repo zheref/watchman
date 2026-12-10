@@ -29,9 +29,10 @@ function watchErrors(page: Page): string[] {
   return errors;
 }
 
+// Query and measure in one browser call: hydration can remove a hidden slot between calls.
 const tileTitles = (page: Page) =>
-  page.locator('[data-tile-slot]').evaluateAll((slots) =>
-    slots
+  page.evaluate(() =>
+    [...document.querySelectorAll('[data-tile-slot]')]
       .filter((s) => getComputedStyle(s).display !== 'none')
       // The tile, not the inline <style> Emotion puts beside it before hydration; and layout
       // offsets, not client rects, because the entrance animation transforms the tiles.
@@ -151,11 +152,10 @@ test('layout customisation by keyboard persists across reload, with no flash and
   expect(await tileTitles(page)).toEqual(['spend', 'attention', 'flow']);
 
   await page.reload();
-  // Before any script runs past the inline boot one, the saved layout is already on screen.
+  // The saved visual order is already on screen when the reload completes.
   expect(await tileTitles(page)).toEqual(['spend', 'attention', 'flow']);
-  // On this Next.js (16.4) build React hydrates on the first interaction; the first Tab (onto
-  // the skip link, before any tile) is that interaction. From then on the DOM order follows the
-  // layout, so reading and tab order match the screen by the time focus reaches a tile.
+  // The first Tab moves focus to the skip link. Check that the DOM order then matches the
+  // screen so reading and tab order agree before focus reaches a tile.
   await page.keyboard.press('Tab');
   await expect
     .poll(() =>
