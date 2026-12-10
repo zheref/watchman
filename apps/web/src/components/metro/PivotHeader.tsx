@@ -1,7 +1,7 @@
 'use client';
 
 import { chakra } from '@chakra-ui/react';
-import { HorizontalLoop } from './HorizontalLoop';
+import { HorizontalStrip } from './HorizontalStrip';
 import { useSlots } from './use-slots';
 
 type PivotSlot = 'root' | 'eyebrow' | 'title' | 'link';
@@ -42,7 +42,7 @@ export function PivotHeader({
         {title}
       </chakra.h1>
       {items.length === 0 ? null : (
-        <HorizontalLoop label={navLabel} navigation gap={{ base: '5', md: '8' }}>
+        <HorizontalStrip label={navLabel} navigation gap={{ base: '5', md: '8' }}>
           {items.map((item) => (
             <chakra.a
               key={item.href}
@@ -54,7 +54,7 @@ export function PivotHeader({
               {item.label}
             </chakra.a>
           ))}
-        </HorizontalLoop>
+        </HorizontalStrip>
       )}
     </chakra.header>
   );

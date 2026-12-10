@@ -9,7 +9,7 @@ import {
   type EffortSnapshot,
   type EffortSourceHealth,
 } from '@/lib/efforts';
-import { HorizontalLoop } from '@/components/metro/HorizontalLoop';
+import { HorizontalStrip } from '@/components/metro/HorizontalStrip';
 import { effortStatusStyles, FamilyGlyph, StaleFlag, StatusGlyph } from './EffortGlyph';
 import { orderFamilies, readFamilyOrder, saveFamilyOrder, type FamilyOrder } from './familyOrder';
 
@@ -783,7 +783,7 @@ export function EffortBoard() {
               </chakra.select>
             </chakra.div>
           </chakra.div>
-          <HorizontalLoop label="Project families" gap="2" mb="6" resetKey={familyOrder}>
+          <HorizontalStrip label="Project families" gap="2" mb="6" resetKey={familyOrder}>
             {families.map((f) => (
               <chakra.button
                 key={f.id}
@@ -846,7 +846,7 @@ export function EffortBoard() {
                 </chakra.span>
               </chakra.button>
             ))}
-          </HorizontalLoop>
+          </HorizontalStrip>
           <chakra.div display="flex" gap="2" flexWrap="wrap" mb="5">
             <chakra.input
               css={control}
@@ -922,7 +922,7 @@ export function EffortBoard() {
             {efforts.length === 1 ? 'effort' : 'efforts'}
           </chakra.p>
           {view === 'panorama' ? (
-            <HorizontalLoop
+            <HorizontalStrip
               label="Efforts grouped by family"
               gap="3"
               resetKey={familyOrder}
@@ -973,7 +973,7 @@ export function EffortBoard() {
                   </chakra.section>
                 );
               })}
-            </HorizontalLoop>
+            </HorizontalStrip>
           ) : (
             <chakra.div
               display="grid"

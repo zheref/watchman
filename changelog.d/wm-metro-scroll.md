@@ -1,0 +1,1 @@
+- **Almighty navigation**: scroll dashboard tabs, project families, and the family panorama from edge to edge. Arrow controls appear when a row overflows and stop at the first and last items.

@@ -1,1 +1,0 @@
-- **Almighty navigation**: scroll the dashboard tabs, project families, and family panorama continuously in either direction when they extend past the viewport.
