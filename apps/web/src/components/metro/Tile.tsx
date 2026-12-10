@@ -1,7 +1,7 @@
 'use client';
 
 import { chakra } from '@chakra-ui/react';
-import { useId, type ReactNode } from 'react';
+import { useId, useRef, type ReactNode } from 'react';
 import type { Accent } from '@/theme/palette';
 import { Provenance, type ProvenanceStamp } from './Provenance';
 import { useSlots } from './use-slots';
@@ -85,6 +85,7 @@ export function Tile({
   headingLevel = 2,
 }: TileProps) {
   const titleId = useId();
+  const titleLink = useRef<HTMLAnchorElement>(null);
   const missing = noData !== undefined;
   const styles = useSlots<TileSlot>('metroTile', {
     size,
@@ -100,6 +101,7 @@ export function Tile({
       {...(href === undefined ? { 'aria-labelledby': titleId } : { href })}
       data-part="root"
       data-size={size}
+      data-accent={accent}
       data-state={missing ? 'no-data' : 'value'}
       style={{ animationDelay: `${Math.min(index, 5) * 60}ms` }}
     >
@@ -108,7 +110,7 @@ export function Tile({
           {titleHref === undefined || href !== undefined ? (
             title
           ) : (
-            <chakra.a href={titleHref} css={STRETCHED_LINK} data-part="title-link">
+            <chakra.a ref={titleLink} href={titleHref} css={STRETCHED_LINK} data-part="title-link">
               {title}
               {titleHrefHint === undefined ? null : (
                 <chakra.span srOnly>{` ${titleHrefHint}`}</chakra.span>
@@ -130,9 +132,21 @@ export function Tile({
         css={
           titleHref === undefined
             ? styles.body
-            : { ...styles.body, '& a': { position: 'relative', zIndex: 1 } }
+            : { ...styles.body, position: 'relative', zIndex: 1 }
         }
         data-part="body"
+        onClick={(event) => {
+          if (
+            titleHref === undefined ||
+            href !== undefined ||
+            event.defaultPrevented ||
+            (event.target instanceof Element &&
+              event.target.closest('a, button, input, select, textarea')) ||
+            !window.getSelection()?.isCollapsed
+          )
+            return;
+          titleLink.current?.click();
+        }}
       >
         {missing ? (
           <>

@@ -35,9 +35,7 @@ const buttonCss = {
   borderRadius: 'none',
   fontSize: 'sm',
   fontWeight: 'semibold',
-  cursor: 'pointer',
-  _hover: { bg: 'fg', color: 'bg' },
-  _disabled: { opacity: 0.4, cursor: 'not-allowed', _hover: { bg: 'transparent', color: 'fg' } },
+  _disabled: { opacity: 0.4 },
   _focusVisible: { outline: '3px solid', outlineColor: 'focusRing', outlineOffset: '2px' },
 } as const;
 

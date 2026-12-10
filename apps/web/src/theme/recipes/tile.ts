@@ -40,12 +40,10 @@ export const tileRecipe = defineSlotRecipe({
         transitionProperty: 'transform',
         transitionDuration: 'fast',
         transitionTimingFunction: 'metro',
-        _active: { transform: 'scale(0.97)' },
       },
       // Pressed and hover cues that do not depend on motion (reduced-motion users get them too).
-      // Darkening only raises the white text's contrast; the hover cue is an inset white edge.
+      // Darkening only raises the white text's contrast; hover is shared by all controls.
       _active: { filter: 'brightness(0.85)' },
-      '&:is(a):hover': { boxShadow: 'inset 0 0 0 2px {colors.tile.fg}' },
       _focusVisible: {
         outlineWidth: '3px',
         outlineStyle: 'solid',

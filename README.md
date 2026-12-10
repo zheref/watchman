@@ -317,8 +317,8 @@ those figures. Deploys build from source, without the variable.
 
 Use a stable checkout on a Mac with Node 24, npm 11 and a signed-in GitHub CLI.
 The LAN wrapper protects the entire dashboard, including assets, with HTTP Basic authentication.
-Use only a trusted private network. HTTP does not encrypt credentials or figures.
-Never forward the port, open a tunnel or reuse a password from another service.
+Use HTTPS for access from other devices on your private network. Keep the LAN ports off
+the public internet and use a password unique to Watchman.
 
 1. Run `npm ci` and `npm run lan:install`. The installer builds the web app if needed,
    creates an owner-only `~/.config/watchman/lan.env` without overwriting an existing file,
@@ -334,11 +334,30 @@ Never forward the port, open a tunnel or reuse a password from another service.
    directory, also set `WATCHMAN_SNAPSHOT_DIR` in the env file. Check the source and time
    on each tile. Missing sources can leave partial results. An unreadable directory produces
    no data. Never publish, copy or commit a data-bearing `apps/web/.next/` build.
-4. Once login works, set `WATCHMAN_LAN_HOST` to the Mac's private LAN IPv4 address and
-   run `npm run lan:start` again. The same login still protects 127.0.0.1 on that port. Reserve that address on your network. Use
-   `npm run lan:status` to find the Mac's `.local` name. From a phone and laptop on
-   the same Wi-Fi, visit `http://<LocalHostName>.local:4777/` or use the private IP.
-   Check the password prompt and all four tiles. Repeat after reboot and sign-in.
+4. Reserve the Mac's private LAN IPv4 address on your network. Provision a PEM server
+   certificate with that IP in its subject alternative names and the matching unencrypted
+   PEM key. Keep the key owner-readable only and install the issuing CA on every client
+   that needs to open Watchman, including browsers that open it through AnteikuNET.
+   Set these values in `lan.env`, using your actual address and absolute paths.
+
+   ```dotenv
+   WATCHMAN_LAN_HOST=192.168.1.81
+   WATCHMAN_LAN_PORT=4777
+   WATCHMAN_LAN_TLS_CERT=/absolute/path/to/server.crt
+   WATCHMAN_LAN_TLS_KEY=/absolute/path/to/server.key
+   WATCHMAN_LAN_TLS_PORT=4778
+   ```
+
+5. Run `npm run lan:start` and check `npm run lan:logs` for all three listeners.
+   From a client on the same network, open `https://192.168.1.81:4778/` and check
+   the password prompt and tiles. The LAN HTTP root on port 4777 redirects there
+   without requesting credentials. On the Mac, use `http://127.0.0.1:4777/` for
+   authenticated session excerpts and controls. Repeat the checks after reboot and sign-in.
+
+Either TLS path or the TLS port setting selects HTTPS mode. Invalid TLS configuration
+or a failed bind stops startup. The service keeps the legacy HTTP configuration when
+all three TLS settings are absent. Renew the certificate before expiry and restart
+the LaunchAgent to load the replacement.
 
 The LaunchAgent uses RunAtLoad and KeepAlive. It restarts after a crash and at user login
 after reboot. It cannot serve before login or while the Mac sleeps. Use `npm run lan:logs`

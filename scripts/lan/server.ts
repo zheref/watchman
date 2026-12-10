@@ -1,10 +1,13 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https';
 import { isIPv4, type AddressInfo } from 'node:net';
+import { TLSSocket } from 'node:tls';
 import { withAuthenticatedEffortAccess } from './effort-access.ts';
 import { createBasicAuthVerifier, validateCredential } from './auth.ts';
 import { isAllowedLanClient, isLoopbackHost, normalizeClientIp } from './network.ts';
 import { createAuthRateLimiter, type RateLimiterOptions } from './rate-limit.ts';
 import { computeSnapshotFingerprint } from './snapshot-fingerprint.ts';
+import type { LanTlsOptions } from './tls.ts';
 
 export type RequestHandler = (req: IncomingMessage, res: ServerResponse) => void | Promise<void>;
 
@@ -36,8 +39,17 @@ export interface LanRequestHandlerOptions {
   revalidateToken?: string;
   revalidatableRoutes?: ReadonlySet<string>;
   delegate: RequestHandler;
+  httpsLanHost?: string;
   rateLimitOptions?: RateLimiterOptions;
   log?: (line: string) => void;
+}
+
+function isForwardingHeader(name: string): boolean {
+  return name === 'forwarded' || name === 'via' || name.startsWith('x-forwarded-');
+}
+
+function httpsAuthority(host: string, port: number): string {
+  return port === 443 ? host : `${host}:${port}`;
 }
 
 /** Privilege is reserved for direct connections to the actual loopback listener. */
@@ -46,12 +58,7 @@ function directLoopbackOrigin(req: IncomingMessage, clientIp: string): string | 
   const host = req.headers.host?.toLowerCase();
   const port = req.socket.localPort;
   if (!host || !port || !isLoopbackHost(clientIp) || !isLoopbackHost(localIp)) return null;
-  if (
-    Object.keys(req.headers).some(
-      (key) => key === 'forwarded' || key === 'via' || key.startsWith('x-forwarded-'),
-    )
-  )
-    return null;
+  if (Object.keys(req.headers).some(isForwardingHeader)) return null;
 
   for (const hostname of ['127.0.0.1', 'localhost', '[::1]']) {
     if (host === hostname + ':' + port || (port === 80 && host === hostname)) {
@@ -180,6 +187,22 @@ export function createLanRequestHandler(options: LanRequestHandlerOptions): Requ
       return;
     }
 
+    const readOnly = req.socket instanceof TLSSocket;
+    if (readOnly) {
+      const authority = httpsAuthority(options.httpsLanHost!, req.socket.localPort!);
+      const host = req.headers.host;
+      const url = req.url ?? '';
+      if (
+        (host !== authority && !(req.socket.localPort === 443 && host === `${authority}:443`)) ||
+        !url.startsWith('/') ||
+        url.startsWith('//') ||
+        url.startsWith('/\\')
+      ) {
+        sendPlain(res, 400, 'Invalid LAN request.\n');
+        return;
+      }
+    }
+
     const limit = rateLimiter.check(clientIp);
     if (!limit.allowed) {
       sendPlain(res, 429, 'Too many failed authentication attempts. Try again later.\n', {
@@ -214,6 +237,16 @@ export function createLanRequestHandler(options: LanRequestHandlerOptions): Requ
 
     rateLimiter.recordSuccess(clientIp);
 
+    if (readOnly) {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        sendPlain(res, 405, 'The LAN dashboard is read-only.\n', { Allow: 'GET, HEAD' });
+        return;
+      }
+      for (const header of Object.keys(req.headers)) {
+        if (isForwardingHeader(header)) delete req.headers[header];
+      }
+    }
+
     // Strip untrusted internal Next.js headers before delegating.
     for (const hdr of STRIPPED_CLIENT_HEADERS) {
       delete req.headers[hdr];
@@ -243,9 +276,8 @@ export function createLanRequestHandler(options: LanRequestHandlerOptions): Requ
       });
     }
 
-    await withAuthenticatedEffortAccess(directLoopbackOrigin(req, clientIp), () =>
-      options.delegate(req, res),
-    );
+    const origin = readOnly ? null : directLoopbackOrigin(req, clientIp);
+    await withAuthenticatedEffortAccess(origin, () => options.delegate(req, res));
   };
 }
 
@@ -254,6 +286,7 @@ export interface LanServerConfig {
   port: number;
   user: string | undefined;
   password: string | undefined;
+  tls?: LanTlsOptions;
   snapshotDir?: string;
   /**
    * When true (LaunchAgent mode), an invalid/placeholder credential keeps the daemon alive in
@@ -273,12 +306,13 @@ export interface RunningLanServer {
   locked: boolean;
   boundHost: string;
   boundPort: number;
+  tlsPort?: number;
   close: () => Promise<void>;
 }
 
 /**
- * Starts the HTTP server AFTER validating credentials and wiring the fail-closed auth handler.
- * Never binds a non-loopback address without a valid credential.
+ * Starts the listeners after validating credentials and wiring the authentication gateway.
+ * HTTPS mode serves the dashboard on encrypted LAN and direct loopback connections.
  */
 export async function createLanServer(config: LanServerConfig): Promise<RunningLanServer> {
   const log = config.log ?? (() => {});
@@ -312,58 +346,104 @@ export async function createLanServer(config: LanServerConfig): Promise<RunningL
     revalidateToken: config.revalidateToken,
     revalidatableRoutes: config.revalidatableRoutes,
     rateLimitOptions: config.rateLimitOptions,
+    httpsLanHost: config.tls ? config.host : undefined,
     delegate,
     log,
   });
 
-  const makeServer = () =>
-    createServer((req, res) => {
-      Promise.resolve(handler(req, res)).catch(() => {
-        if (!res.headersSent) {
-          sendPlain(res, 500, 'Internal server error.\n');
-        } else {
-          res.end();
-        }
-      });
+  const dispatch: RequestHandler = (req, res) => {
+    Promise.resolve(handler(req, res)).catch(() => {
+      if (!res.headersSent) {
+        sendPlain(res, 500, 'Internal server error.\n');
+      } else {
+        res.end();
+      }
     });
+  };
 
-  const listen = (server: Server, host: string, port: number) =>
-    new Promise<void>((resolve, reject) => {
+  type Listener = Server | HttpsServer;
+  const listeners: Listener[] = [];
+  const listen = async (server: Listener, host: string, port: number): Promise<AddressInfo> => {
+    await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       server.listen(port, host, () => {
         server.removeListener('error', reject);
         resolve();
       });
     });
-  const closeServer = (server: Server) =>
+    listeners.push(server);
+    return server.address() as AddressInfo;
+  };
+  const closeServer = (server: Listener, force = false) =>
     new Promise<void>((resolve, reject) => {
       server.close((err) => (err ? reject(err) : resolve()));
+      if (force) server.closeAllConnections();
     });
 
-  const server = makeServer();
-  await listen(server, bindHost, config.port);
-  const { port: boundPort, address: boundHost } = server.address() as AddressInfo;
-  const listeners = [server];
-  // An explicit private IPv4 bind does not cover localhost. Share the same auth
-  // handler and rate limiter without opening a wildcard listener.
-  if (!locked && isIPv4(boundHost) && !isLoopbackHost(boundHost) && isAllowedLanClient(boundHost)) {
-    const local = makeServer();
-    try {
-      await listen(local, '127.0.0.1', boundPort);
-      listeners.push(local);
-    } catch (error) {
-      await closeServer(server);
-      throw error;
+  try {
+    if (config.tls && !locked) {
+      const local = await listen(createServer(dispatch), '127.0.0.1', config.port);
+      const secure = await listen(
+        createHttpsServer({ cert: config.tls.cert, key: config.tls.key }, dispatch),
+        config.host,
+        config.tls.port,
+      );
+      const target = `https://${httpsAuthority(config.host, secure.port)}/`;
+      const redirect = createServer((req, res) => {
+        applySecurityHeaders(res, false);
+        if (!isAllowedLanClient(req.socket.remoteAddress)) {
+          res.writeHead(403).end();
+          return;
+        }
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          res.writeHead(405, { Allow: 'GET, HEAD' }).end();
+          return;
+        }
+        if (req.url?.split('?')[0] !== '/') {
+          res.writeHead(404).end();
+          return;
+        }
+        res.writeHead(308, { Location: target }).end();
+      });
+      const bound = await listen(redirect, config.host, local.port);
+      log(`lan: listening on http://127.0.0.1:${local.port}/ (authenticated)`);
+      log(`lan: listening on ${target} (authenticated, read-only)`);
+      log(`lan: listening on http://${bound.address}:${bound.port}/ (HTTPS redirect)`);
+      return {
+        server: redirect,
+        locked,
+        boundHost: bound.address,
+        boundPort: bound.port,
+        tlsPort: secure.port,
+        close: async () => {
+          await Promise.all(listeners.map((server) => closeServer(server)));
+        },
+      };
     }
+
+    const server = createServer(dispatch);
+    const { port: boundPort, address: boundHost } = await listen(server, bindHost, config.port);
+    // An explicit private IPv4 bind does not cover localhost.
+    if (
+      !locked &&
+      isIPv4(boundHost) &&
+      !isLoopbackHost(boundHost) &&
+      isAllowedLanClient(boundHost)
+    ) {
+      await listen(createServer(dispatch), '127.0.0.1', boundPort);
+    }
+    log(`lan: listening on ${boundHost}:${boundPort} (${locked ? 'locked' : 'authenticated'})`);
+    return {
+      server,
+      locked,
+      boundHost,
+      boundPort,
+      close: async () => {
+        await Promise.all(listeners.map((listener) => closeServer(listener)));
+      },
+    };
+  } catch (error) {
+    await Promise.allSettled(listeners.map((server) => closeServer(server, true)));
+    throw error;
   }
-  log(`lan: listening on ${boundHost}:${boundPort} (${locked ? 'locked' : 'authenticated'})`);
-  return {
-    server,
-    locked,
-    boundHost,
-    boundPort,
-    close: async () => {
-      await Promise.all(listeners.map(closeServer));
-    },
-  };
 }

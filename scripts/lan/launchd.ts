@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { ensureEnvFile, loadLanConfig, type LanConfig } from './env.ts';
+import { loadLanTls } from './tls.ts';
 
 export const DEFAULT_LABEL = 'dev.zheref.watchman.lan';
 
@@ -137,8 +138,10 @@ async function resolveLocalHostName(deps: LanCliDeps): Promise<string | null> {
   return host.length > 0 ? `${host}.local` : null;
 }
 
-function lanUrlFor(localHost: string | null, port: number): string {
-  return `http://${localHost ?? '<LocalHostName>.local'}:${port}`;
+function lanUrlFor(cfg: LanConfig, localHost: string | null): string {
+  if (cfg.tls) return `https://${cfg.host}:${cfg.tls.port}/`;
+  const host = cfg.host === '127.0.0.1' ? cfg.host : (localHost ?? '<LocalHostName>.local');
+  return `http://${host}:${cfg.port}`;
 }
 
 function describePasswordStatus(cfg: LanConfig): string {
@@ -248,9 +251,7 @@ async function cmdInstall(deps: LanCliDeps): Promise<number> {
       `  next step: edit ${p.envFile}, replace WATCHMAN_LAN_PASSWORD (12+ chars), then run: npm run lan:start`,
     );
   } else {
-    deps.out(
-      `  url      : ${lanUrlFor(cfg.host === '127.0.0.1' ? cfg.host : localHost, cfg.port)}`,
-    );
+    deps.out(`  url      : ${lanUrlFor(cfg, localHost)}`);
   }
   return 0;
 }
@@ -289,6 +290,8 @@ async function cmdStart(deps: LanCliDeps): Promise<number> {
     return 1;
   }
 
+  if (cfg.tls) await loadLanTls(cfg.tls, cfg.host);
+
   const state = await readServiceState(deps, DEFAULT_LABEL);
   if (!state.loaded) {
     const boot = await deps.runCommand('launchctl', [
@@ -313,8 +316,10 @@ async function cmdStart(deps: LanCliDeps): Promise<number> {
   }
 
   const localHost = await resolveLocalHostName(deps);
-  deps.out(`Watchman LAN service started (${DEFAULT_LABEL}) on ${cfg.host}:${cfg.port}.`);
-  deps.out(`  url      : ${lanUrlFor(cfg.host === '127.0.0.1' ? cfg.host : localHost, cfg.port)}`);
+  deps.out(`Launchd accepted the start request for ${DEFAULT_LABEL}.`);
+  deps.out(`  configured URL : ${lanUrlFor(cfg, localHost)}`);
+  if (cfg.tls) deps.out(`  local controls : http://127.0.0.1:${cfg.port}/`);
+  deps.out('  To confirm the listeners started, run npm run lan:logs.');
   deps.out(`  password : set (valid)`);
   if (cfg.envFileModeWarning) deps.out(`  warning  : ${cfg.envFileModeWarning}`);
   return 0;
@@ -381,6 +386,7 @@ async function cmdStatus(deps: LanCliDeps): Promise<number> {
 
   deps.out(`Watchman LAN status (${DEFAULT_LABEL})`);
   deps.out(`  service      : ${serviceLine}`);
+  if (svc.lastExitCode !== null) deps.out(`  last exit    : ${svc.lastExitCode}`);
   if (svc.loaded) {
     deps.out(
       `  launchd      : RunAtLoad=${svc.runAtLoad ? 'true' : 'false'}, KeepAlive=${svc.keepAlive ? 'true' : 'false'}`,
@@ -397,9 +403,7 @@ async function cmdStatus(deps: LanCliDeps): Promise<number> {
   deps.out(
     `  snapshots    : ${cfg.snapshotDir ? (snapExists ? 'configured (directory exists)' : 'configured (directory missing — tiles show "no data")') : 'unset (synthetic fixture)'}`,
   );
-  deps.out(
-    `  url          : ${lanUrlFor(cfg.host === '127.0.0.1' ? cfg.host : localHost, cfg.port)}`,
-  );
+  deps.out(`  configured URL : ${lanUrlFor(cfg, localHost)}`);
   if (locked) {
     deps.out(
       `  action       : service is LOCKED until WATCHMAN_LAN_PASSWORD is set (12+ chars) in ${p.envFile} and npm run lan:start is run.`,
@@ -500,7 +504,7 @@ async function cmdUpdate(deps: LanCliDeps): Promise<number> {
       deps.err(`lan:update: launchctl kickstart failed (exit ${kick.code}): ${kick.stderr.trim()}`);
       return 1;
     }
-    deps.out(`Watchman LAN updated and restarted (${DEFAULT_LABEL}).`);
+    deps.out(`Watchman LAN updated. Launchd accepted the restart request for ${DEFAULT_LABEL}.`);
   } else {
     deps.out(
       'Watchman LAN updated and rebuilt (agent is not currently loaded; run npm run lan:install or lan:start).',

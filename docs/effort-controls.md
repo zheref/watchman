@@ -1,6 +1,6 @@
 # Almighty controls
 
-Almighty uses the authenticated Watchman LaunchAgent. Open the LAN address to read tracked effort summaries. Open `http://127.0.0.1:4777/` on the Watchman host to view session excerpts and use controls. Substitute the configured port if it differs. Both listeners require the Watchman LAN credentials.
+Almighty uses the authenticated Watchman LaunchAgent. On the intranet, open `https://192.168.1.81:4778/` to read tracked effort summaries. Open `http://127.0.0.1:4777/` on the Watchman host to view session excerpts and use controls. Substitute your configured address and ports if they differ. Both dashboard listeners require the Watchman LAN credentials.
 
 The gateway grants localhost privileges only when the authenticated socket connects from loopback to loopback using a direct loopback hostname and matching port. Proxies and forwarding headers do not grant privileges. The private API rejects requests outside the gateway. Writes use a confirmed same-origin JSON POST, and authenticated effort responses use `Cache-Control: private, no-store`.
 
@@ -28,4 +28,4 @@ Almighty jobs are bounded to three concurrent jobs and 15 minutes per job. Recen
 
 Use the stable checkout and owner-only `lan.env` described in the [Watchman LAN guide](../README.md#running-on-your-lan). The LaunchAgent PATH includes the configured Node installation's bin directory, the user's `~/.local/bin`, standard Homebrew bins and system bins. Reinstall the LaunchAgent from the updated serving checkout to apply the PATH template. GitHub actions require a signed-in GitHub CLI with access to the recorded repositories, and Hatsu reads require Nen on that PATH. Izanami uses a release-checksum-verified Nen 0.30.0 from the default Nen cache only for repositories explicitly declaring the legacy `nen.workflow/v0.1` schema. If the compatible binary is unavailable, the legacy job reports blocked.
 
-The optional `WATCHMAN_EFFORT_CODE_ROOT`, `WATCHMAN_EFFORT_GITHUB_OWNERS` and `WATCHMAN_EFFORT_OVERRIDES` settings can be passed through the same configuration file. Use the LAN gateway on a trusted private network. HTTP exposes the Basic Auth credentials and tracked GitHub summaries, including issue and pull request notes, to network observers. Reach local controls over a direct loopback connection.
+The optional `WATCHMAN_EFFORT_CODE_ROOT`, `WATCHMAN_EFFORT_GITHUB_OWNERS` and `WATCHMAN_EFFORT_OVERRIDES` settings can be passed through the same configuration file. Configure HTTPS on the private network for clients accessing effort summaries, including issue and pull request notes. The LAN HTTP root is a redirect in HTTPS mode. Reach local controls over a direct loopback connection.

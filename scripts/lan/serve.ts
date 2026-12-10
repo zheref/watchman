@@ -9,6 +9,7 @@ import {
   type RequestHandler,
   type RunningLanServer,
 } from './server.ts';
+import { loadLanTls } from './tls.ts';
 
 export interface PrerenderRevalidationInfo {
   revalidateToken: string | undefined;
@@ -112,39 +113,53 @@ export async function startServeProcess(
     deps.err(`lan: warning: ${cfg.envFileModeWarning}`);
   }
 
+  const tls = cfg.tls ? await loadLanTls(cfg.tls, cfg.host) : undefined;
   const webDir = join(deps.repoRoot, 'apps', 'web');
   const reval = await readPrerenderRevalidationInfo(webDir);
 
-  let closeNext: (() => Promise<void>) | null = null;
+  let closeNext: (() => Promise<void>) | undefined;
 
-  const running = await createLanServer({
-    host: cfg.host,
-    port: cfg.port,
-    user: cfg.user,
-    password: cfg.envFileModeWarning || cfg.parseErrors.length ? undefined : cfg.password,
-    snapshotDir: cfg.snapshotDir,
-    lockedOnLoopback,
-    revalidateToken: reval.revalidateToken,
-    revalidatableRoutes: reval.revalidatableRoutes,
-    prepareHandler: async () => {
-      Object.assign(deps.processEnv, cfg.effortEnvironment);
-      if (cfg.snapshotDir !== undefined) {
-        deps.processEnv.WATCHMAN_SNAPSHOT_DIR = cfg.snapshotDir;
-      }
-      const nextApp = await deps.prepareNext(webDir, cfg.host, cfg.port);
-      closeNext = nextApp.close;
-      return nextApp.handler;
-    },
-    log: deps.log,
-  });
+  try {
+    const running = await createLanServer({
+      host: cfg.host,
+      port: cfg.port,
+      user: cfg.user,
+      password: cfg.envFileModeWarning || cfg.parseErrors.length ? undefined : cfg.password,
+      tls,
+      snapshotDir: cfg.snapshotDir,
+      lockedOnLoopback,
+      revalidateToken: reval.revalidateToken,
+      revalidatableRoutes: reval.revalidatableRoutes,
+      prepareHandler: async () => {
+        Object.assign(deps.processEnv, cfg.effortEnvironment);
+        if (cfg.snapshotDir !== undefined) {
+          deps.processEnv.WATCHMAN_SNAPSHOT_DIR = cfg.snapshotDir;
+        }
+        const nextApp = await deps.prepareNext(webDir, cfg.host, cfg.port);
+        closeNext = nextApp.close;
+        return nextApp.handler;
+      },
+      log: deps.log,
+    });
 
-  return {
-    running,
-    shutdown: async () => {
-      await running.close();
-      if (closeNext) await closeNext();
-    },
-  };
+    return {
+      running,
+      shutdown: async () => {
+        try {
+          await running.close();
+        } finally {
+          await closeNext?.();
+        }
+      },
+    };
+  } catch (error) {
+    try {
+      await closeNext?.();
+    } catch {
+      deps.err('lan: error closing Next after listener startup failed');
+    }
+    throw error;
+  }
 }
 
 interface ServeProcessHooks {

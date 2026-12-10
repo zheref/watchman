@@ -1,10 +1,13 @@
 import { chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { isIPv4 } from 'node:net';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { validateCredential, type CredentialValidation } from './auth.ts';
+import { isAllowedLanClient, isLoopbackHost } from './network.ts';
 
 export const DEFAULT_LAN_HOST = '127.0.0.1';
 export const DEFAULT_LAN_PORT = 4777;
+export const DEFAULT_LAN_TLS_PORT = 4778;
 export const DEFAULT_LAN_USER = 'watchman';
 export const PLACEHOLDER_PASSWORD = 'CHANGE-ME-before-first-start';
 export const DEFAULT_SNAPSHOT_DIR_SPEC = '$HOME/WatchmanData/snapshots';
@@ -61,14 +64,18 @@ export function parseEnvText(text: string): ParsedEnvResult {
 
 /** Validates and parses a TCP port string. Defaults to {@link DEFAULT_LAN_PORT} when empty. */
 export function parsePort(raw: string | undefined): number {
-  if (raw === undefined || raw.trim().length === 0) return DEFAULT_LAN_PORT;
+  return parseConfiguredPort(raw?.trim() || undefined, 'WATCHMAN_LAN_PORT', DEFAULT_LAN_PORT);
+}
+
+function parseConfiguredPort(raw: string | undefined, name: string, fallback: number): number {
+  if (raw === undefined) return fallback;
   const trimmed = raw.trim();
   if (!/^\d+$/.test(trimmed)) {
-    throw new RangeError(`WATCHMAN_LAN_PORT must be an integer between 1 and 65535`);
+    throw new RangeError(`${name} must be an integer between 1 and 65535`);
   }
   const num = Number(trimmed);
   if (!Number.isInteger(num) || num < 1 || num > 65535) {
-    throw new RangeError(`WATCHMAN_LAN_PORT must be between 1 and 65535`);
+    throw new RangeError(`${name} must be between 1 and 65535`);
   }
   if ([3000, 3048, 8081, 8082].includes(num)) throw new RangeError('Reserved LAN port');
   return num;
@@ -98,6 +105,10 @@ export function renderDefaultEnvFile(): string {
     `WATCHMAN_LAN_PASSWORD=${PLACEHOLDER_PASSWORD}`,
     `WATCHMAN_LAN_HOST=${DEFAULT_LAN_HOST}`,
     `WATCHMAN_LAN_PORT=${DEFAULT_LAN_PORT}`,
+    '# For HTTPS, set both TLS file paths and a private IPv4 WATCHMAN_LAN_HOST.',
+    '# WATCHMAN_LAN_TLS_CERT=/absolute/path/to/server.crt',
+    '# WATCHMAN_LAN_TLS_KEY=/absolute/path/to/server.key',
+    `# WATCHMAN_LAN_TLS_PORT=${DEFAULT_LAN_TLS_PORT}`,
     `WATCHMAN_SNAPSHOT_DIR=${DEFAULT_SNAPSHOT_DIR_SPEC}`,
     '',
   ].join('\n');
@@ -133,6 +144,37 @@ const EFFORT_ENV_KEYS = [
   'WATCHMAN_OPENAI_MODEL',
 ] as const;
 
+export interface LanTlsConfig {
+  certPath: string;
+  keyPath: string;
+  port: number;
+}
+
+function parseTlsConfig(
+  host: string,
+  httpPort: number,
+  certPath: string | undefined,
+  keyPath: string | undefined,
+  tlsPort: string | undefined,
+): LanTlsConfig | undefined {
+  if (certPath === undefined && keyPath === undefined && tlsPort === undefined) return undefined;
+
+  if (!certPath || !isAbsolute(certPath) || !keyPath || !isAbsolute(keyPath)) {
+    throw new Error(
+      'LAN HTTPS requires absolute WATCHMAN_LAN_TLS_CERT and WATCHMAN_LAN_TLS_KEY paths.',
+    );
+  }
+  if (!isIPv4(host) || isLoopbackHost(host) || !isAllowedLanClient(host)) {
+    throw new Error(
+      'LAN HTTPS requires WATCHMAN_LAN_HOST to be a non-loopback private LAN IPv4 address.',
+    );
+  }
+  const port = parseConfiguredPort(tlsPort, 'WATCHMAN_LAN_TLS_PORT', DEFAULT_LAN_TLS_PORT);
+  if (port === httpPort)
+    throw new Error('WATCHMAN_LAN_TLS_PORT must differ from WATCHMAN_LAN_PORT.');
+  return { certPath, keyPath, port };
+}
+
 export interface LanConfig {
   envPath: string;
   envFileExists: boolean;
@@ -140,6 +182,7 @@ export interface LanConfig {
   parseErrors: string[];
   host: string;
   port: number;
+  tls?: LanTlsConfig;
   user: string;
   password: string | undefined;
   snapshotDir: string | undefined;
@@ -193,6 +236,13 @@ export async function loadLanConfig(options: LoadLanConfigOptions = {}): Promise
 
   const host = pick('WATCHMAN_LAN_HOST')?.trim() || DEFAULT_LAN_HOST;
   const port = parsePort(pick('WATCHMAN_LAN_PORT'));
+  const tls = parseTlsConfig(
+    host,
+    port,
+    procEnv.WATCHMAN_LAN_TLS_CERT ?? fileValues.WATCHMAN_LAN_TLS_CERT,
+    procEnv.WATCHMAN_LAN_TLS_KEY ?? fileValues.WATCHMAN_LAN_TLS_KEY,
+    procEnv.WATCHMAN_LAN_TLS_PORT ?? fileValues.WATCHMAN_LAN_TLS_PORT,
+  );
   const user = pick('WATCHMAN_LAN_USER')?.trim() || DEFAULT_LAN_USER;
   const password = pick('WATCHMAN_LAN_PASSWORD');
   const snapshotDir = expandHomePrefix(pick('WATCHMAN_SNAPSHOT_DIR'), home);
@@ -213,6 +263,7 @@ export async function loadLanConfig(options: LoadLanConfigOptions = {}): Promise
     parseErrors,
     host,
     port,
+    tls,
     user,
     password,
     snapshotDir,

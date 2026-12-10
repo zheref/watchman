@@ -254,6 +254,7 @@ describe('LAN service launcher', () => {
         repoRoot: tempRoot,
         processEnv: {
           WATCHMAN_LAN_HOST: '127.0.0.1',
+          HOME: tempRoot,
           WATCHMAN_LAN_PORT: String(14822 + exitCode),
           WATCHMAN_LAN_PASSWORD: testPassword,
         },

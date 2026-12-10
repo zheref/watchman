@@ -49,14 +49,43 @@ const config = defineConfig({
   globalCss: {
     'html, body': { bg: 'bg', color: 'fg', fontFamily: 'body' },
     '::selection': { bg: 'tile.cobalt', color: 'tile.fg' },
-    // Belt and braces beside every recipe's `_motionSafe`: no motion for anyone who asked for none.
+    // Keep selection and editing native while using the same arrow throughout the interface.
     '*, *::before, *::after': {
+      cursor: 'default !important',
       _motionReduce: {
         animationDuration: '0.01ms !important',
         animationIterationCount: '1 !important',
         transitionDuration: '0.01ms !important',
         scrollBehavior: 'auto !important',
       },
+    },
+    // Brighten the background without filtering foreground text or replacing focus outlines.
+    ':is(a[href]:not([data-part=title-link]), button, summary, select, textarea, input:not([type=hidden]), [role=button]):not(:disabled):not([aria-disabled=true]):not([data-part=root] *):hover':
+      {
+        '@media (hover: hover)': {
+          boxShadow: 'inset 0 0 0 100vmax rgb(255 255 255 / 7%) !important',
+        },
+      },
+    '[data-part=root]:is(a):hover, [data-part=root]:has([data-part=title-link]):hover': {
+      '@media (hover: hover)': {
+        boxShadow: 'inset 0 0 0 100vmax rgb(255 255 255 / 7%) !important',
+      },
+    },
+    // These three accents have less contrast to spare than the rest of the palette.
+    '[data-part=root][data-state=value]:is([data-accent=teal], [data-accent=amber]):is(a:hover, :has([data-part=title-link]):hover)':
+      {
+        '@media (hover: hover)': {
+          boxShadow: 'inset 0 0 0 100vmax rgb(255 255 255 / 1%) !important',
+        },
+      },
+    '[data-part=root][data-state=value][data-accent=orange]:is(a:hover, :has([data-part=title-link]):hover)':
+      {
+        '@media (hover: hover)': {
+          boxShadow: 'inset 0 0 0 100vmax rgb(255 255 255 / 3%) !important',
+        },
+      },
+    '[data-part=root] [data-part=body] a:hover': {
+      '@media (hover: hover)': { textDecoration: 'underline' },
     },
   },
   theme: {
