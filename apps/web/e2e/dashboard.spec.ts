@@ -113,7 +113,7 @@ test('each tile opens its drill-down, and the drill-down leads back', async ({ p
 for (const width of [390, 1440]) {
   test(`no horizontal scrolling at ${width}px, with screenshots`, async ({ page }) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
-    for (const path of ['/', '/attention', '/flow', '/spend', '/metrics']) {
+    for (const path of ['/', '/efforts', '/attention', '/flow', '/spend', '/metrics']) {
       await page.goto(path);
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth - document.documentElement.clientWidth,

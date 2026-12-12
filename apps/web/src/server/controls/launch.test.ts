@@ -188,6 +188,8 @@ describe('macOS launch dispatch', () => {
       if (args.includes('worktree'))
         return `worktree ${checkout}\0HEAD ${head}\0branch refs/heads/main\0\0`;
       if (args.includes('--git-common-dir')) return join(checkout, '.git') + '\n';
+      if (args.includes('--absolute-git-dir'))
+        return checkout + '\n' + join(checkout, '.git') + '\n';
       if (args.includes('--show-toplevel')) return checkout + '\n';
       throw new Error('Unexpected Git command');
     });
@@ -295,6 +297,116 @@ describe('macOS launch dispatch', () => {
     resolveEffort.mockResolvedValue(null);
     await expect(launchEffort(action)).rejects.toThrow(
       'selected session or checkout is unavailable',
+    );
+  });
+
+  it.each([
+    ['issue', 'issues'],
+    ['pull-request', 'pull'],
+  ] as const)(
+    'opens an unsent Codex draft from the primary checkout for a %s',
+    async (type, resource) => {
+      const linked = join(home, 'Worktree for an unrelated checkout');
+      await mkdir(linked);
+      await writeFile(join(linked, '.git'), 'gitdir: registered');
+      await mkdir(join(home, 'Applications', 'Codex.app'), { recursive: true });
+      const effort: Effort = {
+        ...session('codex'),
+        id: type + ':example/watchman:42',
+        type,
+        path: undefined,
+        number: 42,
+        title: 'User content not included in the draft',
+        note: 'Private session text',
+      };
+      resolveEffort.mockResolvedValue(effort);
+      resolveEffortRepository.mockResolvedValue({ slug: 'Example/Watchman', path: linked });
+      mockGit.mockImplementation(async ({ args }) => {
+        if (args.includes('worktree')) {
+          expect(args[1]).toBe(linked);
+          return (
+            'worktree ' +
+            checkout +
+            '\0HEAD ' +
+            head +
+            '\0branch refs/heads/main\0\0' +
+            'worktree ' +
+            linked +
+            '\0HEAD ' +
+            head +
+            '\0branch refs/heads/a-linked-branch\0\0'
+          );
+        }
+        expect(args[1]).toBe(checkout);
+        if (args.includes('config')) return 'git@github.com:example/watchman.git\n';
+        if (args.includes('--absolute-git-dir'))
+          return checkout + '\n' + join(checkout, '.git') + '\n';
+        throw new Error('Unexpected Git command');
+      });
+      mockExec.mockImplementation(async (program, args) => {
+        if (program === '/usr/bin/plutil') {
+          return args[1] === 'CFBundleURLTypes'
+            ? { stdout: JSON.stringify([{ CFBundleURLSchemes: ['codex'] }]) }
+            : { stdout: '"com.openai.codex"' };
+        }
+        return { stdout: '' };
+      });
+      expect(await launchCapabilities([effort])).toMatchObject({ launchSurfaces: ['codex'] });
+      const action = parseEffortLaunch({
+        action: 'new',
+        effortId: effort.id,
+        surface: 'codex',
+        checkoutGeneration: await checkoutGeneration({ path: checkout, branch: 'main', head }),
+        confirmed: true,
+      });
+      await expect(launchEffort(action)).resolves.toEqual({ ok: true });
+      const [program, args] = mockExec.mock.lastCall!;
+      expect(program).toBe('/usr/bin/open');
+      expect(args.slice(0, 2)).toEqual(['-b', 'com.openai.codex']);
+      const url = new URL(args[2]);
+      expect(url.protocol + '//' + url.host + url.pathname).toBe('codex://threads/new');
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        path: checkout,
+        prompt:
+          'hatsu:ren Continue work on https://github.com/example/watchman/' + resource + '/42',
+      });
+    },
+  );
+
+  it('starts New from the primary directory even when the selected effort is a linked worktree', async () => {
+    const executable = await install('grok');
+    const linked = join(home, 'Linked effort');
+    const effort: Effort = {
+      ...session('grok'),
+      type: 'worktree',
+      id: worktreeId,
+      path: linked,
+      branch: 'codex/linked',
+    };
+    await mkdir(linked);
+    await writeFile(join(linked, '.git'), 'gitdir: registered');
+    const primaryGeneration = (await checkoutGeneration({ path: checkout, branch: 'main', head }))!;
+    const linkedGeneration = (await checkoutGeneration({
+      path: linked,
+      branch: effort.branch,
+      head,
+    }))!;
+    resolveEffort.mockResolvedValue(effort);
+    mockExec.mockResolvedValue({ stdout: '' });
+    const create = { action: 'new', effortId: effort.id, surface: 'grok' } as const;
+    await expect(launchEffort({ ...create, checkoutGeneration: linkedGeneration })).rejects.toThrow(
+      'core checkout is unavailable',
+    );
+    expect(mockExec.mock.calls.some(([program]) => program === '/usr/bin/osascript')).toBe(false);
+    await expect(
+      launchEffort({ ...create, checkoutGeneration: primaryGeneration }),
+    ).resolves.toEqual({
+      ok: true,
+    });
+    expect(mockExec).toHaveBeenLastCalledWith(
+      '/usr/bin/osascript',
+      ['-e', expect.any(String), checkout, executable],
+      expect.any(Object),
     );
   });
 

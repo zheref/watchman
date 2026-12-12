@@ -3,7 +3,7 @@ import { controlErrorResponse, privateJson, requireAuthenticated } from '@/serve
 import { codeWriteConfigured } from '@/server/controls/code-write';
 import { launchCapabilities } from '@/server/controls/launch';
 import { managedRunRows } from '@/server/controls/runs';
-import { getEffortSnapshot } from '@/server/efforts';
+import { getEffortCoreCheckouts, getEffortSnapshot } from '@/server/efforts';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,7 +19,13 @@ export async function GET(request: Request): Promise<Response> {
       refresh: parameters.get('refresh') === '1',
     });
 
-    const shortcuts = canWrite && canViewPrivate ? await launchCapabilities(snapshot.efforts) : {};
+    const shortcuts =
+      canWrite && canViewPrivate
+        ? {
+            ...(await launchCapabilities(snapshot.efforts)),
+            coreCheckouts: getEffortCoreCheckouts(),
+          }
+        : {};
     const response: EffortResponse = {
       ...snapshot,
       efforts: [

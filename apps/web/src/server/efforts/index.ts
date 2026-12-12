@@ -649,13 +649,22 @@ export function createEffortReader(
     sessions.invalidate();
   }
 
-  return { snapshot, resolveRepository, resolveEffort, refreshEffort, invalidateLocalEfforts };
+  const coreCheckouts = () => git.peek()?.value.coreCheckouts;
+  return {
+    snapshot,
+    coreCheckouts,
+    resolveRepository,
+    resolveEffort,
+    refreshEffort,
+    invalidateLocalEfforts,
+  };
 }
 
 const key = Symbol.for('watchman.effort-reader');
 const scope = globalThis as typeof globalThis & { [key]?: ReturnType<typeof createEffortReader> };
 const reader = (scope[key] ??= createEffortReader());
 export const getEffortSnapshot = reader.snapshot;
+export const getEffortCoreCheckouts = reader.coreCheckouts;
 export const resolveEffortRepository = reader.resolveRepository;
 export const resolveEffort = reader.resolveEffort;
 export const refreshEffort = reader.refreshEffort;

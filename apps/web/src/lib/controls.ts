@@ -44,5 +44,6 @@ export type EffortResponse = EffortSnapshot & {
     canOpenFolder?: boolean;
     launchSurfaces?: LaunchSurface[];
     resumeSessionIds?: string[];
+    coreCheckouts?: Record<string, string>;
   };
 };

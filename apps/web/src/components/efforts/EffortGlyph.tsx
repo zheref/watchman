@@ -74,6 +74,7 @@ const shortcutPaths = {
   folder: 'M3 18h18V7h-9l-2-2H3v13ZM3 9h18',
   resume: 'M4 12a8 8 0 1 1 2 5.3M4 7v5h5m2-4 5 4-5 4V8Z',
   new: 'M3 4h18v16H3zM12 8v8m-4-4h8',
+  link: 'M13 4h7v7M20 4l-8 8m-1-6H5v14h14v-6',
 };
 
 const staleFlagPath = 'M5 21V4m0 1c2-2 5-2 8 0s5 2 7 0v10c-2 2-4 2-7 0s-6-2-8 0';

@@ -4,10 +4,11 @@ import { PageShell, PivotHeader } from '@/components/metro';
 import type { DashboardData } from '@/lib/dashboard-data';
 import { Badge, Notice, StatusBar } from './parts';
 
-export type DashboardView = 'start' | 'attention' | 'flow' | 'spend' | 'metrics';
+export type DashboardView = 'start' | 'efforts' | 'attention' | 'flow' | 'spend' | 'metrics';
 
 export const VIEWS: { view: DashboardView; label: string; href: string }[] = [
   { view: 'start', label: 'start', href: '/' },
+  { view: 'efforts', label: 'efforts', href: '/efforts' },
   { view: 'attention', label: 'attention', href: '/attention' },
   { view: 'flow', label: 'flow', href: '/flow' },
   { view: 'spend', label: 'spend', href: '/spend' },
@@ -17,34 +18,13 @@ export const VIEWS: { view: DashboardView; label: string; href: string }[] = [
 /** A real snapshot older than this at the last read gets a caution under the header. */
 export const STALE_SNAPSHOT_MS = DAY_MS;
 
-/**
- * The frame every dashboard view shares: the pivot (start and the four drill-downs, the current
- * one marked), the data stamp — the snapshot's as-of time, where it came from and when this
- * server last read it — a visible "synthetic" badge on synthetic data, and a notice when the
- * configured snapshot could not be shown or is old. Read-only: there is nothing to act on here
- * but links.
- */
-export function DashboardShell({
-  view,
-  title,
-  data,
-  children,
-  leading,
-}: {
-  view: DashboardView;
-  title: string;
-  data: DashboardData;
-  children: ReactNode;
-  leading?: ReactNode;
-}) {
-  const { snapshot } = data;
-  const age = toMillis(data.read_at) - toMillis(snapshot.generated_at);
+export function DashboardShell({ view, children }: { view: DashboardView; children: ReactNode }) {
   return (
     <PageShell
       header={
         <PivotHeader
           eyebrow="Almighty"
-          title={title}
+          title={view}
           navLabel="Dashboard views"
           items={VIEWS.map((v) => ({
             label: v.label,
@@ -53,16 +33,17 @@ export function DashboardShell({
           }))}
         />
       }
-      footer={
-        <>
-          Dashboard figures are read-only. Every figure carries its source and the time it was true;
-          “no data” means the source did not report it, never zero. Relative times are measured from
-          the data’s as-of time.
-        </>
-      }
     >
-      {leading}
-      {leading && <h2 id="dashboard-heading">dashboard</h2>}
+      {children}
+    </PageShell>
+  );
+}
+
+export function SnapshotDemo({ data, children }: { data: DashboardData; children: ReactNode }) {
+  const { snapshot } = data;
+  const age = toMillis(data.read_at) - toMillis(snapshot.generated_at);
+  return (
+    <>
       <StatusBar>
         {snapshot.synthetic === true ? <Badge tone="warn">synthetic data</Badge> : null}
         <span data-testid="page-as-of">
@@ -95,6 +76,6 @@ export function DashboardShell({
         </Notice>
       ) : null}
       {children}
-    </PageShell>
+    </>
   );
 }

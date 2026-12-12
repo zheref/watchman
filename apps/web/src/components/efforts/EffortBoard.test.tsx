@@ -5,7 +5,7 @@ import { EffortBoard, localTime } from './EffortBoard';
 describe('effort board', () => {
   it('renders an accessible loading state and refresh control', () => {
     const html = renderMarkup(<EffortBoard />);
-    expect(html).toContain('efforts');
+    expect(html).toContain('aria-label="Effort board"');
     expect(html).toContain('Connecting to effort sources');
     expect(html).toContain('Refresh now');
   });

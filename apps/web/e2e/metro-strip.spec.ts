@@ -34,7 +34,7 @@ async function showProjects(page: Page) {
       },
     }),
   );
-  await page.goto('/');
+  await page.goto('/efforts');
   await expect(page.getByRole('region', { name: 'Project families' })).toBeVisible();
 }
 
@@ -57,7 +57,7 @@ async function end(area: Locator) {
 }
 async function checkEdges(page: Page, area: Locator, items: Locator) {
   const width = page.viewportSize()!.width;
-  const shell = page.getByRole('heading', { name: 'start', level: 1 });
+  const shell = page.getByRole('heading', { level: 1 });
   await shell.evaluate((node) => Promise.all(node.getAnimations().map((a) => a.finished)));
   const inset = (await bounds(shell)).left;
   expect((await bounds(area)).left).toBeCloseTo(0, 0);
@@ -122,7 +122,7 @@ test('pivot navigation remains bounded for wheel, keyboard and controls', async 
   const nav = page.getByRole('navigation', { name: 'Dashboard views' });
   const area = nav.getByRole('group', { name: 'Dashboard views scroll area' });
   const links = nav.getByRole('link');
-  await expect(links).toHaveCount(5);
+  await expect(links).toHaveCount(6);
   await checkEdges(page, area, nav.locator('[data-scroll-item]'));
   await area.focus();
   await area.press('ArrowLeft');
@@ -138,7 +138,7 @@ test('pivot navigation remains bounded for wheel, keyboard and controls', async 
   await expect.poll(() => area.evaluate((node) => node.scrollLeft)).toBe(max);
   await nav.getByRole('button', { name: 'Scroll Dashboard views left' }).click();
   await expect.poll(() => area.evaluate((node) => node.scrollLeft)).toBeLessThan(max);
-  await expect(links).toHaveCount(5);
+  await expect(links).toHaveCount(6);
 });
 
 test('family ordering resets strips while effort sorting and a focused draft survive scrolling', async ({
@@ -258,7 +258,7 @@ test('all pivot links fit and align on an ultrawide screen', async ({ page }) =>
   await heading.evaluate((node) =>
     Promise.all(node.getAnimations().map((animation) => animation.finished)),
   );
-  await expect(nav.getByRole('link')).toHaveCount(5);
+  await expect(nav.getByRole('link')).toHaveCount(6);
   await expect(nav.getByRole('button')).toHaveCount(0);
   expect((await bounds(area)).width).toBe(2400);
   expect((await bounds(nav.getByRole('link', { name: 'start' }))).left).toBeCloseTo(
@@ -315,7 +315,7 @@ test('focusing an offscreen pivot link reveals it', async ({ page, browserName }
   const nav = page.getByRole('navigation', { name: 'Dashboard views' });
   const area = nav.getByRole('group', { name: 'Dashboard views scroll area' });
   const links = nav.getByRole('link');
-  await expect(links).toHaveCount(5);
+  await expect(links).toHaveCount(6);
   await area.evaluate((node) => {
     node.scrollLeft = 0;
   });
@@ -326,7 +326,7 @@ test('focusing an offscreen pivot link reveals it', async ({ page, browserName }
     await links.last().focus();
     await expect(links.last()).toBeFocused();
   } else {
-    for (let index = 1; index < 5; index++) {
+    for (let index = 1; index < 6; index++) {
       await page.keyboard.press('Tab');
       await expect(links.nth(index)).toBeFocused();
     }

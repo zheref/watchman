@@ -16,12 +16,14 @@ import { parseWorktrees } from './worktrees';
 
 const {
   getEffortSnapshot,
+  getEffortCoreCheckouts,
   resolveEffort,
   resolveEffortRepository,
   refreshEffort,
   invalidateLocalEfforts,
 } = vi.hoisted(() => ({
   getEffortSnapshot: vi.fn(),
+  getEffortCoreCheckouts: vi.fn(),
   resolveEffort: vi.fn(),
   resolveEffortRepository: vi.fn(),
   refreshEffort: vi.fn(async () => null as Effort | null),
@@ -50,6 +52,7 @@ vi.mock('./code-write', async (original) => ({
 }));
 vi.mock('@/server/efforts', () => ({
   getEffortSnapshot,
+  getEffortCoreCheckouts,
   resolveEffort,
   resolveEffortRepository,
   refreshEffort,
@@ -107,18 +110,25 @@ describe('authenticated effort API', () => {
       fetchedAt: effort.updatedAt,
       includeOlder: true,
     }));
+    getEffortCoreCheckouts.mockReturnValueOnce({ 'example/project': 'a'.repeat(64) });
     const request = new Request(origin + '/api/efforts?older=1&refresh=1');
     const [lan, loopback] = await Promise.all([
       withAuthenticatedEffortAccess(null, () => GET(request)),
       withAuthenticatedEffortAccess(origin, () => GET(request)),
     ]);
     expect(lan.headers.get('cache-control')).toContain('no-store');
-    expect(await lan.json()).toMatchObject({
+    const lanBody = await lan.json();
+    expect(lanBody).toMatchObject({
       access: { canWrite: false, canViewPrivate: false },
       efforts: [{ id: effort.id }],
     });
+    expect(lanBody.access).not.toHaveProperty('coreCheckouts');
     expect(await loopback.json()).toMatchObject({
-      access: { canWrite: true, canViewPrivate: true },
+      access: {
+        canWrite: true,
+        canViewPrivate: true,
+        coreCheckouts: { 'example/project': 'a'.repeat(64) },
+      },
       efforts: [{ note: 'private excerpt' }],
     });
     expect(getEffortSnapshot).toHaveBeenCalledWith({
@@ -176,6 +186,27 @@ describe('authenticated effort API', () => {
     expect(response.headers.get('cache-control')).toBe('private, no-store');
     expect(await response.json()).toEqual({ ok: true });
     expect(mockLaunch).toHaveBeenCalledWith({ action: 'resume', surface: 'grok', effortId });
+
+    const newSession = {
+      action: 'new',
+      surface: 'codex',
+      effortId: 'issue:example/project:12',
+      checkoutGeneration: 'a'.repeat(64),
+      confirmed: true,
+    };
+    expect(
+      (await withAuthenticatedEffortAccess(null, () => POST_LAUNCH(request(newSession)))).status,
+    ).toBe(403);
+    expect((await local({ ...newSession, prompt: 'Untrusted prompt' })).status).toBe(400);
+    expect((await local({ ...newSession, checkoutGeneration: 'invalid' })).status).toBe(400);
+    mockLaunch.mockResolvedValueOnce({ ok: true });
+    expect(await (await local(newSession)).json()).toEqual({ ok: true });
+    expect(mockLaunch).toHaveBeenLastCalledWith({
+      action: 'new',
+      surface: 'codex',
+      effortId: newSession.effortId,
+      checkoutGeneration: newSession.checkoutGeneration,
+    });
   });
 
   it('keeps session launch paths private even in the authenticated inventory', async () => {

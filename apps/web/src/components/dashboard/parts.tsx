@@ -17,15 +17,18 @@ export function DetailSection({
   title,
   children,
   stamp,
+  headingLevel = 2,
 }: {
   id: string;
   title: string;
   children: ReactNode;
   stamp?: ProvenanceStamp;
+  headingLevel?: 2 | 3;
 }) {
+  const Heading = headingLevel === 2 ? chakra.h2 : chakra.h3;
   return (
     <chakra.section aria-labelledby={`${id}-title`} mt="10">
-      <chakra.h2
+      <Heading
         id={`${id}-title`}
         textStyle="metro.subheader"
         textTransform="lowercase"
@@ -33,7 +36,7 @@ export function DetailSection({
         mb="3"
       >
         {title}
-      </chakra.h2>
+      </Heading>
       {children}
       {stamp === undefined ? null : (
         <chakra.p textStyle="metro.caption" color="fg.muted" mt="3" mb="0">
@@ -290,7 +293,7 @@ export function BackToStart() {
 }
 
 /** "No data" for a whole drill-down: grey, the reason, and who was asked when. */
-export function NoDataBlock({ reason, stamp }: { reason: string; stamp: ProvenanceStamp }) {
+export function NoDataBlock({ reason, stamp }: { reason: string; stamp?: ProvenanceStamp }) {
   return (
     <chakra.div
       mt="6"
@@ -305,9 +308,11 @@ export function NoDataBlock({ reason, stamp }: { reason: string; stamp: Provenan
       <chakra.p m="0" mt="1" textStyle="metro.body">
         {reason}
       </chakra.p>
-      <chakra.p m="0" mt="3" textStyle="metro.caption">
-        <Provenance {...stamp} />
-      </chakra.p>
+      {stamp && (
+        <chakra.p m="0" mt="3" textStyle="metro.caption">
+          <Provenance {...stamp} />
+        </chakra.p>
+      )}
     </chakra.div>
   );
 }

@@ -73,6 +73,54 @@ describe('local Git evidence', () => {
     expect((await localGit([repo], run)).failures).toBe(1);
     expect(await validCheckout('/missing-checkout')).toBe(false);
   });
+  it('publishes one opaque core generation from the shared worktree scan', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'efforts-core-')));
+    try {
+      const primary = join(root, 'Primary checkout');
+      const linked = join(root, 'Linked checkout');
+      await mkdir(join(primary, '.git'), { recursive: true });
+      await mkdir(linked);
+      await writeFile(join(linked, '.git'), 'gitdir: registered');
+      let listed = wt(primary, 'main') + wt(linked, 'feature');
+      let origin = 'git@github.com:example/watchman.git\n';
+      let gitDir = join(primary, '.git');
+      const run = vi.fn<EffortCommand>(async (_tool, args, path) => {
+        if (args[0] === 'worktree') {
+          expect(path).toBe(linked);
+          return listed;
+        }
+        if (args[0] === 'config') {
+          expect(path).toBe(primary);
+          return origin;
+        }
+        if (args.includes('--absolute-git-dir')) {
+          expect(path).toBe(primary);
+          return primary + '\n' + gitDir + '\n';
+        }
+        return at;
+      });
+      const repositories = [{ ...repo, slug: 'Example/Watchman', path: linked }];
+      const result = await localGit(repositories, run);
+      expect(result.coreCheckouts).toEqual({
+        'example/watchman': expect.stringMatching(/^[a-f0-9]{64}$/),
+      });
+      expect(result.efforts.find((row) => row.path === linked)?.checkoutGeneration).not.toBe(
+        result.coreCheckouts?.['example/watchman'],
+      );
+      expect(run.mock.calls.filter(([, args]) => args[0] === 'worktree')).toHaveLength(1);
+      origin = 'https://github.com/example/unrelated.git\n';
+      expect((await localGit(repositories, run)).coreCheckouts).toEqual({});
+      origin = 'git@github.com:example/watchman.git\n';
+      gitDir = join(primary, '.git', 'worktrees', 'linked');
+      expect((await localGit(repositories, run)).coreCheckouts).toEqual({});
+      gitDir = join(primary, '.git');
+      listed = 'worktree ' + primary + '\0bare\0\0' + wt(linked, 'feature');
+      expect((await localGit(repositories, run)).coreCheckouts).toEqual({});
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('recognizes only direct registered linked checkouts under the managed root', async () => {
     const home = await realpath(await mkdtemp(join(tmpdir(), 'efforts-managed-tree-')));
     try {

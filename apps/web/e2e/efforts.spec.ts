@@ -1,4 +1,11 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
+
+async function expectShortcutTarget(target: Locator) {
+  await expect(target).toHaveCSS('cursor', 'default');
+  const bounds = await target.boundingBox();
+  expect(bounds!.width).toBeGreaterThanOrEqual(44);
+  expect(bounds!.height).toBeGreaterThanOrEqual(44);
+}
 
 const snapshot = {
   authenticated: true,
@@ -36,9 +43,10 @@ const snapshot = {
 
 test('effort panorama filters, sorts, and preserves dashboard access', async ({ page }) => {
   await page.route('**/api/efforts**', (route) => route.fulfill({ json: snapshot }));
-  await page.goto('/');
+  await page.goto('/efforts');
   await expect(page.getByRole('heading', { name: 'efforts' })).toBeVisible();
-  await expect(page.getByText('GitHub: healthy')).toBeVisible();
+  await page.getByText('Source health', { exact: true }).click();
+  await expect(page.getByText('GitHub · healthy')).toBeVisible();
   await expect(page.getByText('in review · stale')).toBeVisible();
   await page.getByRole('button', { name: /in review/ }).click();
   await expect(page.getByText('Review the engine')).toBeVisible();
@@ -53,8 +61,12 @@ test('effort panorama filters, sorts, and preserves dashboard access', async ({ 
   );
   await page.getByRole('button', { name: 'Family panorama' }).click();
   await expect(page.getByLabel('Efforts grouped by family')).toContainText('Tools');
-  await expect(page.getByRole('heading', { name: 'dashboard', exact: true })).toBeVisible();
   await expect(page.getByText('Actions', { exact: true })).toHaveCount(0);
+  const views = page.getByRole('navigation', { name: 'Dashboard views' });
+  await views.getByRole('link', { name: 'start' }).click();
+  await expect(page).toHaveURL('/');
+  await views.getByRole('link', { name: 'efforts' }).click();
+  await expect(page).toHaveURL('/efforts');
 });
 
 test('mobile panorama and history remain usable', async ({ page }) => {
@@ -64,7 +76,7 @@ test('mobile panorama and history remain usable', async ({ page }) => {
     older = route.request().url().includes('older=1');
     return route.fulfill({ json: { ...snapshot, includeOlder: older } });
   });
-  await page.goto('/');
+  await page.goto('/efforts');
   await expect(page.getByText('Review the engine')).toBeVisible();
   await page.getByRole('button', { name: 'Load older history' }).click();
   await expect(page.getByRole('button', { name: 'Hide older history' })).toBeVisible();
@@ -102,7 +114,7 @@ test('project families share the latest activity order and remember A–Z', asyn
     ],
   };
   await page.route('**/api/efforts**', (route) => route.fulfill({ json: board }));
-  await page.goto('/');
+  await page.goto('/efforts');
   const familyStrip = page.getByRole('region', { name: 'Project families' });
   const orderedTiles = async () =>
     familyStrip
@@ -142,7 +154,7 @@ test('Metro glyphs preserve the effort labels and mark stale work independently'
   page,
 }) => {
   await page.route('**/api/efforts**', (route) => route.fulfill({ json: snapshot }));
-  await page.goto('/');
+  await page.goto('/efforts');
   const statusTiles = page.getByRole('button', {
     name: /^\d+ (pending|ongoing|blocked|in review|finished|delivered|cancelled)$/,
   });
@@ -174,9 +186,10 @@ test('Metro glyphs preserve the effort labels and mark stale work independently'
 const repo = 'example/repo';
 const github = `https://github.com/${repo}`;
 const issueId = `issue:${repo}:12`;
-const branch = 'codex/metro';
+const branch = 'codex/feature/ui/metro';
 const worktreeId = `worktree:${repo}:metro`;
 const checkoutGeneration = 'a'.repeat(64);
+const coreGeneration = 'c'.repeat(64);
 const sessionId = 'session:claude:176455cf-2d8d-4841-875d-f40c42eb3ca8';
 
 const linkedRows = [
@@ -242,7 +255,7 @@ test('LAN uses a single PR tile with direct GitHub shortcuts in every view', asy
   await page.route('**/api/efforts**', (route) =>
     route.fulfill({ json: { ...snapshot, efforts: [...linkedRows, ...localRows] } }),
   );
-  await page.goto('/');
+  await page.goto('/efforts');
   const tiles = page.getByRole('article').filter({
     has: page.getByRole('heading', { name: '#9 · Review the engine' }),
   });
@@ -257,10 +270,14 @@ test('LAN uses a single PR tile with direct GitHub shortcuts in every view', asy
     'href',
     `${github}/issues/12`,
   );
-  await expect(tiles.getByRole('link', { name: 'Branch' })).toHaveAttribute(
-    'href',
-    `${github}/tree/${branch}`,
-  );
+  const branchLink = tiles.getByRole('link', { name: `Branch ${branch} in ${repo}` });
+  await expect(branchLink).toHaveAttribute('href', `${github}/tree/${branch}`);
+  await expect(branchLink).toHaveText('./…/feature/ui/metro');
+  await expectShortcutTarget(branchLink);
+  await expect(branchLink).toHaveAttribute('title', `Open branch ${branch} in ${repo}`);
+  const glyph = await branchLink.locator('svg').boundingBox();
+  const name = await branchLink.locator('span').boundingBox();
+  expect(glyph!.x + glyph!.width).toBeLessThan(name!.x);
   const shortcuts = tiles.getByRole('group', { name: 'Effort shortcuts' });
   await expect(shortcuts.getByRole('button')).toHaveCount(0);
   await expect(shortcuts.getByRole('link')).toHaveCount(3);
@@ -273,9 +290,11 @@ test('LAN uses a single PR tile with direct GitHub shortcuts in every view', asy
   await expect(tiles).toHaveCount(1);
 });
 
-test('authenticated localhost exposes local shortcuts and original connected actions', async ({
+test('panorama menus keep checkout targets visible and New starts in the core checkout', async ({
   page,
 }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  const launches: unknown[] = [];
   await page.route('**/api/efforts**', (route) =>
     route.fulfill({
       json: {
@@ -284,7 +303,8 @@ test('authenticated localhost exposes local shortcuts and original connected act
           canWrite: true,
           canViewPrivate: true,
           canOpenFolder: true,
-          launchSurfaces: ['claude'],
+          launchSurfaces: ['codex', 'claude'],
+          coreCheckouts: { [repo]: coreGeneration },
           resumeSessionIds: [sessionId],
         },
         efforts: [...linkedRows, ...localRows],
@@ -292,43 +312,111 @@ test('authenticated localhost exposes local shortcuts and original connected act
     }),
   );
   await page.route('**/api/efforts/launch', async (route) => {
-    expect(route.request().postDataJSON()).toEqual({
-      effortId: worktreeId,
-      action: 'folder',
-      checkoutGeneration,
-      confirmed: true,
-    });
+    launches.push(route.request().postDataJSON());
     await route.fulfill({ json: { ok: true } });
   });
-  await page.goto('/');
+  await page.goto('/efforts');
+  await page.getByRole('button', { name: 'Family panorama' }).click();
   const tile = page.getByRole('article').filter({
     has: page.getByRole('heading', { name: '#9 · Review the engine' }),
   });
+  const footer = tile.getByRole('group', { name: 'Effort shortcuts' });
+  const connected = tile.locator('details').first();
+  await expect(connected).not.toHaveAttribute('open', '');
+  await expect(tile.locator('footer')).toHaveCount(1);
+  await expect(tile.locator('footer').locator('xpath=preceding-sibling::details')).toHaveCount(1);
   await expect(
-    tile.getByRole('button', { name: 'New Claude in /tmp/metro', exact: true }),
-  ).toHaveText('New 1 Claude');
-  const alternateNew = tile.getByRole('button', { name: 'New Claude in /tmp/metro-alternate' });
-  await expect(alternateNew).toHaveText('New 2 Claude');
-  await expect(alternateNew).toHaveAttribute('title', 'New Claude in /tmp/metro-alternate');
-  await expect(
-    tile.getByRole('button', { name: /Resume Claude.*Metro implementation/ }),
+    footer.getByRole('button', { name: /Resume Claude.*Metro implementation/ }),
   ).toBeVisible();
-  const folder = tile.getByRole('button', { name: 'Open /tmp/metro in Finder', exact: true });
-  await expect(folder).toBeVisible();
-  await expect(folder).toHaveText('Finder 1');
+
+  const worktrees = footer.getByRole('button', { name: 'Worktrees (2)' });
+  await expectShortcutTarget(worktrees);
+  await worktrees.click();
+  const folders = page.getByRole('menu', { name: 'Worktrees (2)' });
+  const folder = folders.getByRole('menuitem', { name: 'Open /tmp/metro in Finder', exact: true });
+  await expect(folder).toHaveText('/tmp/metro');
+  await expectShortcutTarget(folder);
   await expect(
-    tile.getByRole('button', { name: 'Open /tmp/metro-alternate in Finder' }),
-  ).toHaveText('Finder 2');
+    folders.getByRole('menuitem', { name: 'Open /tmp/metro-alternate in Finder' }),
+  ).toHaveText('/tmp/metro-alternate');
   page.once('dialog', (dialog) => {
     expect(dialog.message()).toBe('Open /tmp/metro in Finder?');
     return dialog.accept();
   });
   await folder.click();
   await expect(tile.getByText('Opened on this Mac.')).toBeVisible();
-  const connected = tile.locator('details').first();
-  await expect(connected).not.toHaveAttribute('open', '');
+
+  const newSession = footer.getByRole('button', { name: 'New', exact: true });
+  await expect(newSession).toHaveCount(1);
+  await expectShortcutTarget(newSession);
+  await newSession.press('ArrowDown');
+  const menu = page.getByRole('menu', { name: 'New', exact: true });
+  await expect(menu.getByRole('menuitem')).toHaveText(['Codex', 'Claude']);
+  const claude = menu.getByRole('menuitem', { name: `New Claude in the ${repo} core checkout` });
+  await expectShortcutTarget(claude);
+  await expect(tile.getByRole('menu')).toHaveCount(0);
+  const popup = await menu.boundingBox();
+  expect(popup!.x).toBeGreaterThanOrEqual(0);
+  expect(popup!.x + popup!.width).toBeLessThanOrEqual(375);
+  expect(popup!.y).toBeGreaterThanOrEqual(0);
+  expect(popup!.y + popup!.height).toBeLessThanOrEqual(812);
+
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  await expect(newSession).toBeFocused();
+
+  await newSession.click();
+  await expect(menu).toBeVisible();
   await connected.locator('summary').first().click();
+  await expect(menu).toBeHidden();
   await expect(connected.getByText('/tmp/metro', { exact: true })).toBeVisible();
   await expect(connected.getByRole('heading', { name: '#12 · Build the shell' })).toBeVisible();
   await expect(connected.getByText('Actions', { exact: true })).toHaveCount(5);
+  await connected.locator('summary').first().click();
+
+  await newSession.press('ArrowDown');
+  await expect(menu).toBeFocused();
+  await page.keyboard.press('End');
+  page.once('dialog', (dialog) => {
+    expect(dialog.message()).toBe(`New Claude in the ${repo} core checkout?`);
+    return dialog.accept();
+  });
+  await page.keyboard.press('Enter');
+  await expect
+    .poll(() => launches)
+    .toEqual([
+      { effortId: worktreeId, action: 'folder', checkoutGeneration, confirmed: true },
+      {
+        effortId: linkedRows[0]!.id,
+        action: 'new',
+        surface: 'claude',
+        checkoutGeneration: coreGeneration,
+        confirmed: true,
+      },
+    ]);
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expectShortcutTarget(newSession);
+  await newSession.click();
+  await expectShortcutTarget(claude);
+});
+
+test('shortcut footers align at the bottoms of unequal tiles', async ({ page }) => {
+  const rows = [
+    { ...snapshot.efforts[0], note: 'A longer update on this effort. '.repeat(20) },
+    snapshot.efforts[1],
+  ].map((row, index) => ({
+    ...row,
+    links: [{ label: 'GitHub', url: `${github}/issues/${index + 1}` }],
+  }));
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.route('**/api/efforts**', (route) =>
+    route.fulfill({ json: { ...snapshot, efforts: rows } }),
+  );
+  await page.goto('/efforts');
+  const footers = page.getByRole('group', { name: 'Effort shortcuts' });
+  await expect(footers).toHaveCount(2);
+  const first = await footers.nth(0).boundingBox();
+  const last = await footers.nth(1).boundingBox();
+  expect(Math.abs(first!.y + first!.height - last!.y - last!.height)).toBeLessThan(1);
 });

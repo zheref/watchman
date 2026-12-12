@@ -1,6 +1,6 @@
 # Almighty controls
 
-Almighty uses the authenticated Watchman LaunchAgent. On the intranet, open `https://192.168.1.81:4778/` to read tracked effort summaries. Open `http://127.0.0.1:4777/` on the Watchman host to view session excerpts and use controls. Substitute your configured address and ports if they differ. Both dashboard listeners require the Watchman LAN credentials.
+Almighty uses the authenticated Watchman LaunchAgent. On the intranet, open `https://192.168.1.81:4778/efforts` to read tracked effort summaries. Open `http://127.0.0.1:4777/efforts` on the Watchman host to view session excerpts and use controls. Substitute your configured address and ports if they differ. Both dashboard listeners require the Watchman LAN credentials.
 
 The gateway grants localhost privileges only when the authenticated socket connects from loopback to loopback using a direct loopback hostname and matching port. Proxies and forwarding headers do not grant privileges. The private API rejects requests outside the gateway. Writes use a confirmed same-origin JSON POST, and authenticated effort responses use `Cache-Control: private, no-store`.
 
@@ -26,12 +26,16 @@ Almighty jobs are bounded to three concurrent jobs and 15 minutes per job. Recen
 
 ## Effort shortcuts on macOS
 
-An authenticated localhost connection can open a registered checkout in Finder, start a new
-interactive session in that checkout, or resume an observed session by ID. Watchman resolves the
-checkout on the host, rechecks its Git registration and uses the installed harness through a
-confirmed shortcut. Finder and New verify the checkout identity shown in the dashboard. Refresh
-if the checkout was recreated or changed branches. The launch request contains an effort ID and, where applicable, a harness
-name. Watchman supplies no prompt or permission override.
+An authenticated localhost connection can open a registered checkout in Finder, start an
+interactive session in the repository's primary Git checkout, or resume an observed session by ID.
+New is available for any effort with a verified primary checkout, including an issue or pull request
+with no linked worktree. Watchman verifies the selected checkout again when you confirm a shortcut.
+Refresh if the checkout was recreated or changed branches. Watchman uses the harness's own
+permission settings.
+
+New in Codex Desktop opens the verified primary checkout and puts a Hatsu Ren prompt with the effort
+reference in the composer for you to review and send. Other launchers open an empty composer. A
+failed Codex desktop handoff falls back to an empty Codex CLI session when installed.
 
 For Codex, a registered Codex or ChatGPT desktop app can open an observed conversation
 directly. Claude Code uses its Desktop handoff when Claude Desktop and a supported native CLI
@@ -43,7 +47,8 @@ desired tools in `~/.local/bin` as `codex`, `claude`, `grok` or `agy`. The Mac n
 GUI session. macOS may require permission for Watchman to control Terminal under System Settings →
 Privacy & Security → Automation.
 
-[Claude Code Desktop handoff](https://code.claude.com/docs/en/desktop#coming-from-the-cli)
+[Codex desktop deep links](https://learn.chatgpt.com/docs/reference/commands#deeplinks)
+· [Claude Code Desktop handoff](https://code.claude.com/docs/en/desktop#coming-from-the-cli)
 · [Grok Build CLI](https://docs.grok.com/build/overview)
 · [Antigravity CLI session resume](https://antigravity.google/docs/cli/commands/resume/)
 

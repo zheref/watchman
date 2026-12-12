@@ -9,10 +9,11 @@ import type { EffortLaunch, LaunchSurface } from '@/lib/controls';
 import type { Effort } from '@/lib/efforts';
 import { resolveEffort, resolveEffortRepository } from '@/server/efforts';
 import { checkoutGeneration } from '@/server/efforts/checkout-generation';
-import { parseWorktrees } from '@/server/efforts/local';
+import { inspectCoreCheckout, parseWorktrees } from '@/server/efforts/local';
 import { below, object } from '@/server/efforts/runtime';
 import { ControlError } from './access';
 import { runCommand, type ExecuteCommand } from './commands';
+import { managedRunRows } from './runs';
 import { gitAt, verifiedLocalRepository, type LocalRepository } from './worktrees';
 
 const exec = promisify(execFile);
@@ -33,6 +34,11 @@ const SURFACE_IDS = Object.keys(SURFACES) as LaunchSurface[];
 const SESSION_ID =
   /^session:(codex|claude|grok|antigravity):([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})$/u;
 const WORKTREE_ID = /^worktree:[a-z\d_.-]+\/[a-z\d_.-]+:[\da-f]{32}$/u;
+const GITHUB_EFFORT_ID = /^(issue|pull-request):([a-z\d_.-]+\/[a-z\d_.-]+):([1-9]\d{0,9})$/u;
+const LOCAL_EFFORT_ID = /^(?:branch|worktree|hatsu):[a-z\d_.-]+\/[a-z\d_.-]+:[\da-f]{32}$/u;
+const ALMIGHTY_RUN_ID = /^almighty-run:[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/u;
+const DRAFT_BRANCH = /^[a-z\d_][a-z\d_./-]{0,199}$/iu;
+const CODEX_BUNDLE_ID = 'com.openai.codex';
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/u;
 const TERMINAL_SCRIPT = [
   'on run launchArgs',
@@ -52,6 +58,7 @@ interface Launchers {
   canOpenFolder: boolean;
   cli: Partial<Record<LaunchSurface, string>>;
   codexApp?: string;
+  codexNew?: boolean;
   claudeDesktop: boolean;
 }
 
@@ -59,6 +66,17 @@ interface LaunchPlan {
   program: string;
   args: string[];
   cwd?: string;
+}
+
+function validNewEffortId(id: string): boolean {
+  return (
+    id.length <= 500 &&
+    !CONTROL_CHARACTERS.test(id) &&
+    (GITHUB_EFFORT_ID.test(id) ||
+      LOCAL_EFFORT_ID.test(id) ||
+      SESSION_ID.test(id) ||
+      ALMIGHTY_RUN_ID.test(id))
+  );
 }
 
 export function parseEffortLaunch(input: unknown): EffortLaunch {
@@ -75,7 +93,7 @@ export function parseEffortLaunch(input: unknown): EffortLaunch {
     throw invalid();
   if (action === 'folder' || action === 'new') {
     if (
-      !WORKTREE_ID.test(effortId) ||
+      !(action === 'folder' ? WORKTREE_ID.test(effortId) : validNewEffortId(effortId)) ||
       typeof checkoutGeneration !== 'string' ||
       !/^[\da-f]{64}$/u.test(checkoutGeneration)
     )
@@ -184,12 +202,16 @@ async function discoverLaunchers(): Promise<Launchers> {
   const cli = Object.fromEntries(
     installations.map(([surface, installed]) => [surface, installed?.link]),
   );
-  return { canOpenFolder: true, cli, codexApp, claudeDesktop };
+  const codexNew =
+    !!codexApp && (await appProperty(codexApp, 'CFBundleIdentifier')) === CODEX_BUNDLE_ID;
+  return { canOpenFolder: true, cli, codexApp, codexNew, claudeDesktop };
 }
 
 export async function launchCapabilities(efforts: Effort[]) {
   const launchers = await discoverLaunchers();
-  const launchSurfaces = SURFACE_IDS.filter((surface) => Boolean(launchers.cli[surface]));
+  const launchSurfaces = SURFACE_IDS.filter(
+    (surface) => launchers.cli[surface] || (surface === 'codex' && launchers.codexNew),
+  );
   const resumeSessionIds = efforts.flatMap((effort) => {
     if (effort.type !== 'session') return [];
     const surface = SESSION_ID.exec(effort.id)?.[1] as LaunchSurface | undefined;
@@ -254,10 +276,53 @@ export async function verifiedLaunchCheckout(
   return path;
 }
 
+async function verifiedCoreLaunchCheckout(
+  repository: LocalRepository,
+  expectedGeneration: string,
+): Promise<string> {
+  const unavailable = () => new ControlError(409, 'The repository’s core checkout is unavailable.');
+  if (!repository.path || !isAbsolute(repository.path)) throw unavailable();
+  try {
+    const worktrees = await gitAt(
+      repository.path,
+      ['worktree', 'list', '--porcelain', '-z'],
+      runCommand,
+    );
+    const core = await inspectCoreCheckout(worktrees, repository.slug, (args, path) =>
+      gitAt(path, args, runCommand),
+    );
+    if (core?.generation === expectedGeneration) return core.path;
+  } catch {
+    throw unavailable();
+  }
+  throw unavailable();
+}
+
+function newEffortDraft(effort: Effort): string | undefined {
+  const slug = effort.repository.toLowerCase();
+  if (!/^[a-z\d_.-]+\/[a-z\d_.-]+$/u.test(slug) || !validNewEffortId(effort.id)) return undefined;
+  const remote = GITHUB_EFFORT_ID.exec(effort.id);
+  const branch = effort.branch;
+  const prefix = 'hatsu:ren Continue work on ';
+  if (remote?.[1] === effort.type && remote[2] === slug) {
+    const resource = effort.type === 'issue' ? 'issues' : 'pull';
+    return prefix + 'https://github.com/' + slug + '/' + resource + '/' + remote[3];
+  }
+  if (
+    (effort.type === 'branch' || effort.type === 'worktree') &&
+    branch &&
+    DRAFT_BRANCH.test(branch)
+  ) {
+    return prefix + 'branch ' + branch + ' in ' + slug + ' (Watchman effort ' + effort.id + ')';
+  }
+  return prefix + slug + ' (Watchman effort ' + effort.id + ')';
+}
+
 export function launchPlans(
   action: EffortLaunch,
   launchers: Launchers,
   path?: string,
+  effort?: Effort,
 ): LaunchPlan[] {
   if (action.action === 'folder') {
     return path ? [{ program: '/usr/bin/open', args: ['-b', 'com.apple.finder', path] }] : [];
@@ -272,6 +337,13 @@ export function launchPlans(
       program: '/usr/bin/open',
       args: ['-a', launchers.codexApp, `codex://threads/${id}`],
     });
+  }
+  if (action.action === 'new' && action.surface === 'codex' && path && launchers.codexNew) {
+    const url = new URL('codex://threads/new');
+    url.searchParams.set('path', path);
+    const draft = effort && newEffortDraft(effort);
+    if (draft) url.searchParams.set('prompt', draft);
+    plans.push({ program: '/usr/bin/open', args: ['-b', CODEX_BUNDLE_ID, url.href] });
   }
   if (!path || !cli) return plans;
   if (action.surface === 'claude' && launchers.claudeDesktop) {
@@ -298,8 +370,15 @@ async function runPlan(plan: LaunchPlan): Promise<void> {
 export async function launchEffort(action: EffortLaunch): Promise<{ ok: true }> {
   const launchers = await discoverLaunchers();
   if (!launchers.canOpenFolder) throw new ControlError(501, 'Opening shortcuts requires macOS.');
-  const effort = await resolveEffort(action.effortId);
-  if (!effort || effort.type !== (action.action === 'resume' ? 'session' : 'worktree')) {
+  const effort =
+    action.action === 'new' && ALMIGHTY_RUN_ID.test(action.effortId)
+      ? managedRunRows(true, true).find(({ id }) => id === action.effortId)
+      : await resolveEffort(action.effortId);
+  if (
+    !effort ||
+    (action.action === 'resume' && effort.type !== 'session') ||
+    (action.action === 'folder' && effort.type !== 'worktree')
+  ) {
     throw new ControlError(404, 'The selected session or checkout is unavailable.');
   }
 
@@ -319,13 +398,16 @@ export async function launchEffort(action: EffortLaunch): Promise<{ ok: true }> 
   }
   const repository = await resolveEffortRepository(effort.repository);
   if (!repository) throw new ControlError(409, 'The tracked repository is unavailable.');
-  const path = await verifiedLaunchCheckout(
-    effort,
-    repository,
-    runCommand,
-    action.action === 'resume' ? undefined : action.checkoutGeneration,
-  );
-  const plans = launchPlans(action, launchers, path);
+  const path =
+    action.action === 'new'
+      ? await verifiedCoreLaunchCheckout(repository, action.checkoutGeneration)
+      : await verifiedLaunchCheckout(
+          effort,
+          repository,
+          runCommand,
+          action.action === 'folder' ? action.checkoutGeneration : undefined,
+        );
+  const plans = launchPlans(action, launchers, path, effort);
   if (!plans.length)
     throw new ControlError(503, 'The selected harness is unavailable on this Mac.');
   for (const plan of plans) {

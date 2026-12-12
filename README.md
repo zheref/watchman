@@ -3,21 +3,18 @@
 The product is called Almighty (codename Watchman).
 
 Watchman is a personal, single-user executive dashboard. It answers one question quickly:
-_what needs my attention right now, and how is everything else going?_ The web home also shows live efforts across project families. Authenticated local access can use
-explicitly confirmed controls; LAN access is read-only. The MCP server remains read-only. See
-[effort sources](docs/effort-sources.md) and [effort controls](docs/effort-controls.md).
+_what needs my attention right now, and how is everything else going?_ Start shows four
+customisable Metro tiles and **Efforts** opens the command center for project families.
+Authenticated localhost access can use explicitly confirmed controls. LAN and MCP access
+are read-only. See [effort sources](docs/effort-sources.md) and
+[effort controls](docs/effort-controls.md).
 
-The home screen leads with the efforts command center and keeps four dashboard tiles, each opening a drill-down view:
-
-| Tile          | Shows                                                                         |
-| ------------- | ----------------------------------------------------------------------------- |
-| **Attention** | the few items that are waiting on the owner, ranked, each one click away      |
-| **Flow**      | how work is moving: open, stale and finished work, this week against the last |
-| **Spend**     | AI and compute usage against each provider's quota reset, plus monthly cost   |
-| **Metrics**   | quality-metric trends per project; shows "no data" until a real feed exists   |
-
-Every figure carries its source and an as-of time, and missing data is labelled as missing rather
-than filled in.
+| Tile          | Shows                                                                  |
+| ------------- | ---------------------------------------------------------------------- |
+| **Attention** | Blocked, stale, in-review and finished-but-open efforts, blocked first |
+| **Flow**      | Active work by project and deliveries in the last seven days           |
+| **Spend**     | Local session activity and dated cost and quota readings               |
+| **Metrics**   | Operational effort counts and dated quality readings                   |
 
 ## Roadmap
 
@@ -62,7 +59,7 @@ config, and a Vitest config that runs every `packages/*` project, `apps/web`, `a
 
 ### The snapshot model
 
-Everything the dashboard shows comes from one versioned document, the **snapshot**
+Recorded measurements, the demo, and snapshot consumers use one versioned document, the **snapshot**
 (`packages/core/src/snapshot.ts`), with four sections: Attention, Flow, Spend and Metrics.
 
 - Every figure lives in a record that carries its `source` and `as_of` (ISO 8601 with an offset).
@@ -244,38 +241,31 @@ source.
 
 ## The web dashboard
 
-`apps/web` is the v1 dashboard: one screen that says what needs the owner's yes, how work flows,
-what AI costs against each quota reset, and how quality trends. It is read-only: every item links
-out to where it is revised, halted or unblocked, and there is no approve, merge, halt or pay
-control anywhere.
+The authenticated web pivot links to Start, Efforts, Attention, Flow, Spend, and Metrics.
+Start and the four drill-downs use the same folded live effort collection as the Efforts board.
 
-- **Home (`/`).** Four Metro tiles, most valuable first: **Attention** (the top five items waiting
-  on the owner, ranked by value and urgency in `packages/core`, each a link to where it is acted
-  on), **Flow** (done this week against last, open PRs and issues, stale items over three days, the
-  handoff board by state, the busiest projects), **Spend** (the month's cost in USD and COP, each
-  provider's quota against its reset with a countdown) and **Metrics** (projects reporting the
-  sixteen merge-priority metrics; "no data" until a scorecard source exists, never invented
-  values). Every tile carries its source and as-of stamp, marks manual and partial figures, and the
-  page shows the data's as-of time, its source, when the server last read it, and a "synthetic
-  data" badge on synthetic data.
-- **Drill-downs.** Each tile's title opens its view: `/attention` (every eligible item, ranked,
-  with value × urgency), `/flow` (per project, stale items, the board), `/spend` (per-provider cost
-  and quota with meters) and `/metrics` (sixteen metrics per project with trends). The pivot and a
-  "Back to start" link lead back.
-- **Layout.** "Customise tiles" shows, hides and reorders the tiles (checkboxes and move buttons,
-  all keyboard operable, changes announced), with a reset. The layout is kept in this browser's
-  `localStorage` (single user). An inline script in the root layout applies the saved layout as
-  CSS before the first paint, so a customised home never flashes the default; the server always
-  renders the default order, so hydration never mismatches.
-- **Data, server-side only.** Server components read the snapshot through `packages/core` in
-  `src/server/` (`server-only`): the newest `snapshot-<ISO>.json` in `WATCHMAN_SNAPSHOT_DIR`, or the
-  committed synthetic fixture `full.json` when the variable is unset. A newest file that is
-  half-written or invalid is passed over for the one before it, with a notice; a configured
-  directory that cannot be read shows every tile as "no data" with the reason, never the fixture.
-- **Freshness.** Dashboard routes read the latest snapshot on each request. Next.js waits for
-  a live request before reading the file, so the build never embeds private tile values.
-  An open page refreshes after 20 minutes once hidden or idle for two minutes.
-  The refreshed time describes the read. The as-of time describes the source.
+- **Start (`/`).** The four Metro tiles summarise Attention, Flow, Spend and Metrics. Each
+  title opens its drill-down. “Customise tiles” shows, hides and reorders tiles, with a reset.
+  Layout changes are saved in this browser.
+- **Efforts (`/efforts`).** The command center has status filters, project families,
+  tile/list/panorama views, and older history. Effort links on dashboard views open the
+  specific folded effort here. Authenticated localhost sessions can use the confirmed controls
+  described in the [effort controls guide](docs/effort-controls.md).
+- **Attention and Flow.** `/attention` shows active blocked, stale, in-review and finished-but-open
+  efforts, with blocked work first. `/flow` shows deliveries in the last seven days and active
+  efforts by project. Both views link to the underlying effort.
+- **Spend and Metrics.** `/spend` shows observed local session activity on privileged localhost
+  connections, alongside dated cost and quota readings when available. `/metrics` shows
+  operational effort counts and dated scorecard readings when available. Missing readings say
+  “No data”.
+- **Freshness.** The live collection refreshes every minute and polls every two seconds while
+  sources are still collecting. The views show the collection time and source health, including
+  partial or unavailable data.
+- **Recorded data.** At request time the server reads the newest usable
+  `snapshot-<ISO>.json` in `WATCHMAN_SNAPSHOT_DIR` for cost, quota and quality measurements.
+  If a directory is configured and no snapshot is usable, the measurements show “No data”.
+  The standalone demo uses the labelled synthetic sample when the variable is unset.
+
 - **Nothing reaches a browser that names the data's location.** `npm run build` ends with
   `scripts/check-client-bundle.mjs`, a tripwire over the build output: it fails if the client
   bundle names the variable, Node's file system or the loader's error text, or (when the build

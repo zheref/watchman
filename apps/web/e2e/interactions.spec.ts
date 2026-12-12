@@ -10,7 +10,19 @@ test.beforeEach(async ({ page }) => {
         access: { canWrite: false, canViewPrivate: false },
         health: [],
         families: [],
-        efforts: [],
+        efforts: [
+          {
+            id: 'issue:example/repo:1',
+            title: 'Blocked example',
+            family: 'tools',
+            repository: 'example/repo',
+            type: 'issue',
+            status: 'blocked',
+            stale: false,
+            updatedAt: '2026-12-10T11:00:00Z',
+            links: [],
+          },
+        ],
       },
     }),
   );
@@ -48,20 +60,12 @@ test('arrow cursor, hover feedback, focus, and editing work together', async ({
   page,
 }) => {
   await page.goto('/');
-  const search = page.getByLabel('Search efforts');
+  await expect(page.getByTestId('live-effort-status')).toContainText('Efforts collected');
   const button = page.getByRole('button', { name: 'Customise tiles' });
-  const heading = page.getByRole('heading', { name: 'efforts' });
-  for (const item of [
-    search,
-    button,
-    heading,
-    page.getByRole('link', { name: 'Attention details' }),
-  ]) {
+  const heading = page.getByRole('heading', { name: 'start', level: 1 });
+  for (const item of [button, heading, page.getByRole('link', { name: 'Attention details' })]) {
     await expect(item).toHaveCSS('cursor', 'default');
   }
-  await search.fill('shell');
-  await expect(search).toHaveValue('shell');
-  await search.clear();
   const normal = await button.evaluate((el) => getComputedStyle(el).backgroundImage);
   await button.hover();
   await expect
@@ -75,10 +79,17 @@ test('arrow cursor, hover feedback, focus, and editing work together', async ({
   await page.getByRole('button', { name: 'Done customising' }).focus();
   await page.keyboard.press(browserName === 'webkit' ? 'Alt+Tab' : 'Tab');
   await expect(page.getByRole('checkbox', { name: 'Show Attention' })).toBeFocused();
+  await page.goto('/efforts');
+  const search = page.getByLabel('Search efforts');
+  await expect(search).toHaveCSS('cursor', 'default');
+  await search.fill('shell');
+  await expect(search).toHaveValue('shell');
+  await search.clear();
 });
 
 test('stretched dashboard tile lights up without stealing its inner link', async ({ page }) => {
   await page.goto('/');
+  await expect(page.getByTestId('live-effort-status')).toContainText('Efforts collected');
   const tile = page.locator('[data-tile-slot="attention"] [data-part="root"]');
   const inner = tile.locator('[data-part="body"] a').first();
   const normal = await tile.evaluate((el) => getComputedStyle(el).backgroundImage);
@@ -99,7 +110,8 @@ test('stretched dashboard tile lights up without stealing its inner link', async
 test('pointer drag selects ordinary text and copies exactly that selection', async ({ page }) => {
   await stubClipboard(page);
   await page.goto('/');
-  const heading = page.getByRole('heading', { name: 'efforts' });
+  await expect(page.getByTestId('live-effort-status')).toContainText('Efforts collected');
+  const heading = page.getByRole('heading', { name: 'start', level: 1 });
   await heading.scrollIntoViewIfNeeded();
   const box = (await heading.boundingBox())!;
   await page.mouse.move(box.x + 2, box.y + box.height / 2);
@@ -122,7 +134,8 @@ test.describe('mobile selection', () => {
   test('keeps the selection menu in view and copies exact text', async ({ page }) => {
     await stubClipboard(page);
     await page.goto('/');
-    const heading = page.getByRole('heading', { name: 'efforts' });
+    await expect(page.getByTestId('live-effort-status')).toContainText('Efforts collected');
+    const heading = page.getByRole('heading', { name: 'start', level: 1 });
     await heading.scrollIntoViewIfNeeded();
     const selection = await heading.evaluate((el) => {
       const range = document.createRange();
@@ -142,6 +155,7 @@ test.describe('mobile selection', () => {
 
 test('dragging across dashboard tile text selects it without navigating', async ({ page }) => {
   await page.goto('/');
+  await expect(page.getByTestId('live-effort-status')).toContainText('Efforts collected');
   const tile = page.locator('[data-tile-slot="flow"] [data-part="root"]');
   const text = tile.locator('[data-part="caption"]');
   await text.scrollIntoViewIfNeeded();
@@ -172,9 +186,10 @@ test('dragging across dashboard tile text selects it without navigating', async 
 test('Select All copies page text while the Copy popup is already open', async ({ page }) => {
   await stubClipboard(page);
   await page.goto('/');
-  const footer = page.locator('footer');
-  await footer.scrollIntoViewIfNeeded();
-  await footer.evaluate((element) => window.getSelection()?.selectAllChildren(element));
+  await expect(page.getByTestId('live-effort-status')).toContainText('Efforts collected');
+  const status = page.getByRole('region', { name: 'Data status' });
+  await status.scrollIntoViewIfNeeded();
+  await status.evaluate((element) => window.getSelection()?.selectAllChildren(element));
 
   const menu = page.getByRole('menuitem', { name: 'Copy', exact: true });
   await menu.click();
@@ -183,7 +198,7 @@ test('Select All copies page text while the Copy popup is already open', async (
   await page.keyboard.press('ControlOrMeta+A');
   const selected = await page.evaluate(() => window.getSelection()?.toString() ?? '');
   expect(selected).toContain('ALMIGHTY');
-  expect(selected).toContain('Dashboard figures are read-only.');
+  expect(selected).toContain('Read-only view');
   expect(selected).not.toMatch(/Copy|Copied|Select all|Clear selection/);
 
   await expect(menu).toBeVisible();
@@ -196,6 +211,7 @@ test('copies a selected link, selects page text, and clears without navigating',
 }) => {
   await stubClipboard(page);
   await page.goto('/');
+  await expect(page.getByTestId('live-effort-status')).toContainText('Efforts collected');
   const link = page.getByRole('link', { name: 'Attention details' });
   await link.scrollIntoViewIfNeeded();
   const href = await link.evaluate((element) => {
@@ -220,7 +236,7 @@ test('copies a selected link, selects page text, and clears without navigating',
 
 test('opens and traverses the menu over a text field using the keyboard', async ({ page }) => {
   await stubClipboard(page);
-  await page.goto('/');
+  await page.goto('/efforts');
   const search = page.getByLabel('Search efforts');
   await search.fill('exact search');
   await search.evaluate((element) => (element as HTMLInputElement).setSelectionRange(0, 5));
@@ -255,7 +271,8 @@ test('opens and traverses the menu over a text field using the keyboard', async 
 
 test('dragging over the same text reopens Copy after Escape', async ({ page }) => {
   await page.goto('/');
-  const heading = page.getByRole('heading', { name: 'efforts' });
+  await expect(page.getByTestId('live-effort-status')).toContainText('Efforts collected');
+  const heading = page.getByRole('heading', { name: 'start', level: 1 });
   await heading.scrollIntoViewIfNeeded();
   const box = (await heading.boundingBox())!;
   const y = box.y + box.height / 2;

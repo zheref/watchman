@@ -47,10 +47,12 @@ const snapshot = {
 const prId = 'pull-request:example/watchman:9';
 const issueId = 'issue:example/watchman:12';
 const repo = 'example/watchman';
-const branch = 'codex/metro-work';
+const branch = 'codex/feature/ui/metro-work';
 const github = `https://github.com/${repo}`;
 const worktreeId = 'worktree:example/watchman:abc';
+const checkoutPath = '/tmp/first/projects/metro/checkout';
 const checkoutGeneration = 'a'.repeat(64);
+const coreGeneration = 'c'.repeat(64);
 const codexId = '87845be5-1fe0-4a7b-b99b-51988f9aa021';
 const claudeId = 'session:claude:176455cf-2d8d-4841-875d-f40c42eb3ca8';
 const grouped = {
@@ -59,6 +61,7 @@ const grouped = {
     ...snapshot.access,
     canOpenFolder: true,
     launchSurfaces: ['codex', 'claude'],
+    coreCheckouts: { [repo]: coreGeneration },
     resumeSessionIds: [`session:codex:${codexId}`, claudeId],
   },
   families: [{ id: 'tools', name: 'Tools', repositories: [repo] }],
@@ -111,7 +114,7 @@ const grouped = {
       status: 'ongoing',
       stale: false,
       branch,
-      path: '/tmp/metro-checkout',
+      path: checkoutPath,
       checkoutGeneration,
       note: 'Find the checkout from a tile',
       updatedAt: '2026-12-10T12:00:00Z',
@@ -243,6 +246,46 @@ describe('interactive efforts', () => {
     await click(button('Refresh now'));
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('refresh=1'))).toBe(true);
   });
+  it.each([
+    {
+      name: 'collecting',
+      refreshing: true,
+      health: snapshot.health,
+      message: 'Collecting efforts…',
+    },
+    {
+      name: 'degraded',
+      refreshing: false,
+      health: [{ source: 'GitHub', status: 'degraded' }],
+      message: 'No data from the current effort collection.',
+    },
+    {
+      name: 'healthy',
+      refreshing: false,
+      health: snapshot.health,
+      message: 'No efforts match these filters.',
+    },
+  ])(
+    'distinguishes an empty $name collection from a confirmed zero',
+    async ({ name, refreshing, health, message }) => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: true,
+        json: async () => ({ ...snapshot, efforts: [], refreshing, health }),
+      } as Response);
+      await load();
+      const healthy = name === 'healthy';
+      for (const status of EFFORT_STATUSES) {
+        expect(button(status.replaceAll('-', ' ')).textContent).toBe(
+          `${healthy ? '0' : '—'}${status.replaceAll('-', ' ')}`,
+        );
+      }
+      expect(container.textContent).toContain(message);
+      expect(container.textContent?.includes('Showing 0 of 0')).toBe(healthy);
+      expect(container.textContent?.includes('No efforts match')).toBe(healthy);
+      expect(container.querySelector('[aria-label="Search efforts"]')).toBeTruthy();
+      expect(button('Load older history')).toBeTruthy();
+    },
+  );
   it('confirms and submits an action with explicit payload', async () => {
     const fetchMock = vi
       .spyOn(globalThis, 'fetch')
@@ -282,7 +325,13 @@ describe('interactive efforts', () => {
     const standalone = container.querySelectorAll('article').item(1);
     expect(tile.querySelector('h3')?.textContent).toBe('#9 · Deliver Metro shortcuts');
     expect(tile.textContent).toContain('blocked · stale');
-    expect(standalone.querySelector('[aria-label="Branch"]')).toBeNull();
+    const draft = standalone.querySelector(
+      'footer [title="Branch local-draft in example/watchman"]',
+    );
+    expect(draft?.querySelector('span[aria-hidden=true]')?.textContent).toBe('local-draft');
+    expect(draft?.closest('a')).toBeNull();
+    expect(standalone.querySelector('footer [aria-haspopup="menu"]')?.textContent).toContain('New');
+    expect(tile.lastElementChild?.tagName).toBe('FOOTER');
     expect(container.textContent).toContain('Showing 2 of 2 matching efforts');
     expect(container.querySelector('[aria-label="Tools"]')?.textContent).toContain('2 efforts');
     expect(container.querySelector('[aria-label="Tools"] time')?.getAttribute('datetime')).toBe(
@@ -291,12 +340,16 @@ describe('interactive efforts', () => {
     for (const [label, href] of [
       ['PR #9', `${github}/pull/9`],
       ['Issue #12', `${github}/issues/12`],
-      ['Branch', `${github}/tree/${branch}`],
+      [`Branch ${branch} in ${repo}`, `${github}/tree/${branch}`],
     ]) {
       const links = tile.querySelectorAll(`a[aria-label="${label}"]`);
       expect(links).toHaveLength(1);
       expect(links.item(0).getAttribute('href')).toBe(href);
     }
+    const branchLink = tile.querySelector(`a[href="${github}/tree/${branch}"]`)!;
+    expect(branchLink.textContent).toBe('./…/feature/ui/metro-work');
+    expect(branchLink.getAttribute('title')).toBe(`Open branch ${branch} in ${repo}`);
+    expect(branchLink.firstElementChild?.tagName).toBe('svg');
     const records = tile.querySelector('details')!;
     expect(records.open).toBe(false);
     expect(records.querySelector('summary')?.textContent).toContain('Connected records · 6');
@@ -330,12 +383,57 @@ describe('interactive efforts', () => {
         ?.querySelectorAll('article'),
     ).toHaveLength(1);
   });
-  it('sends confirmed launches with the exact session or observed checkout generation', async () => {
+  it('keeps a published branch directly linked on LAN when the effort also has a local draft', async () => {
+    const draft = grouped.efforts.find(({ id }) => id === 'branch:example/watchman:local-draft')!;
+    const inventory = {
+      ...grouped,
+      access: { ...grouped.access, canWrite: false, canViewPrivate: false },
+      efforts: [
+        ...grouped.efforts.filter(
+          ({ id }) => !id.startsWith('worktree:') && !id.startsWith('session:'),
+        ),
+        {
+          ...draft,
+          id: 'branch:example/watchman:connected-draft',
+          title: 'Connected draft',
+          branch: 'connected-draft',
+          assignments: [{ pullRequestId: prId }],
+        },
+      ],
+    };
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => inventory,
+    } as Response);
+    await load();
+
+    const tiles = [...container.querySelectorAll('article')];
+    const tile = tiles.find((row) =>
+      row.querySelector('h3')?.textContent?.includes('Metro shortcuts'),
+    )!;
+    const standalone = tiles.find(
+      (row) => row.querySelector('h3')?.textContent === 'Unpublished draft',
+    )!;
+    const shortcuts = tile.querySelector('footer [role="group"]')!;
+    expect(shortcuts.querySelectorAll('a')).toHaveLength(3);
+    expect(shortcuts.querySelector(`a[href="${github}/tree/${branch}"]`)?.textContent).toBe(
+      './…/feature/ui/metro-work',
+    );
+    expect(shortcuts.querySelector('button')).toBeNull();
+    expect(shortcuts.textContent).not.toContain('connected-draft');
+    expect(standalone.querySelector('footer')).toBeNull();
+
+    const details = tile.querySelector('details')!;
+    await click(details.querySelector('summary')!);
+    expect(details.open).toBe(true);
+    expect(details.textContent).toContain('Connected draft');
+  });
+  it('groups distinct paths and sends confirmed launches for the exact target', async () => {
     const checkout = grouped.efforts.find((row) => row.id === worktreeId)!;
     const alternate = {
       ...checkout,
       id: 'worktree:example/watchman:def',
-      path: '/tmp/metro-second',
+      path: '/tmp/second/projects/metro/checkout',
       checkoutGeneration: 'b'.repeat(64),
     };
     const unverified = {
@@ -344,7 +442,22 @@ describe('interactive efforts', () => {
       path: '/tmp/metro-unverified',
       checkoutGeneration: undefined,
     };
-    const inventory = { ...grouped, efforts: [...grouped.efforts, alternate, unverified] };
+    const alternateBranch = 'claude/feature/ui/metro-work';
+    const inventory = {
+      ...grouped,
+      efforts: [
+        {
+          ...grouped.efforts[0],
+          links: [
+            ...grouped.efforts[0]!.links,
+            { label: 'GitHub branch', url: `${github}/tree/${alternateBranch}` },
+          ],
+        },
+        ...grouped.efforts.slice(1),
+        alternate,
+        unverified,
+      ],
+    };
     const fetchMock = vi
       .spyOn(globalThis, 'fetch')
       .mockImplementation(async (url) =>
@@ -359,35 +472,52 @@ describe('interactive efforts', () => {
       fetchMock.mock.calls
         .filter(([url]) => String(url).endsWith('/launch'))
         .map(([, init]) => JSON.parse(String(init?.body)));
-    const folder = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Open /tmp/metro-checkout in Finder"]',
-    )!;
-    const otherFolder = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Open /tmp/metro-second in Finder"]',
-    )!;
-    const otherNew = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="New Codex in /tmp/metro-second"]',
-    )!;
-    expect(folder.textContent).toBe('Finder 1');
-    expect(otherFolder.textContent).toBe('Finder 2');
-    expect(otherNew.textContent).toBe('New 2\nCodex');
-    expect(otherNew.title).toBe('New Codex in /tmp/metro-second');
-    expect(container.querySelector('button[aria-label*="metro-unverified"]')).toBeNull();
+
+    const tile = container.querySelector('article')!;
+    const trigger = (name: string) =>
+      [...tile.querySelectorAll<HTMLElement>('[aria-haspopup="menu"]')].find(
+        (element) => element.textContent === `${name}▾`,
+      )!;
+    const menuItem = (name: string) =>
+      document.querySelector<HTMLElement>(`[role="menuitem"][aria-label="${name}"]`)!;
+    await click(trigger('Branches (2)'));
+    const first = menuItem(`Branch ${alternateBranch} in ${repo}`);
+    const second = menuItem(`Branch ${branch} in ${repo}`);
+    expect(first.textContent).toBe('./…/feature/ui/metro-work (1)');
+    expect(second.textContent).toBe('./…/feature/ui/metro-work (2)');
+    expect(second.getAttribute('href')).toBe(`${github}/tree/${branch}`);
+    await click(trigger('Branches (2)'));
+
+    await click(trigger('Worktrees (2)'));
+    const finder = `Open ${checkoutPath} in Finder`;
+    expect(menuItem(finder).textContent).toBe('./…/projects/metro/checkout (1)');
+    const alternateFolder = menuItem(`Open ${alternate.path} in Finder`);
+    expect(alternateFolder.textContent).toBe('./…/projects/metro/checkout (2)');
+    expect(alternateFolder.title).toBe(`Open ${alternate.path} in Finder`);
+    expect(document.querySelector('[role="menuitem"][aria-label*="metro-unverified"]')).toBeNull();
     confirm.mockReturnValueOnce(false);
-    await click(folder);
-    expect(confirm).toHaveBeenLastCalledWith('Open /tmp/metro-checkout in Finder?');
+    await click(menuItem(finder));
+    expect(confirm).toHaveBeenLastCalledWith(`${finder}?`);
     expect(launches()).toEqual([]);
-    await click(folder);
-    await click(container.querySelector('button[aria-label^="Resume Claude"]')!);
-    await click(otherNew);
+    await click(trigger('Worktrees (2)'));
+    await click(menuItem(finder));
+    await click(tile.querySelector('button[aria-label^="Resume Claude"]')!);
+    await click(trigger('New'));
+    const coreDescription = `New Codex in the ${repo} core checkout`;
+    const codex = menuItem(coreDescription);
+    expect(codex.textContent).toBe('Codex');
+    expect(codex.title).toBe(coreDescription);
+    expect(document.querySelector('[role="menuitem"][aria-label^="New Grok"]')).toBeNull();
+    await click(codex);
+    expect(confirm).toHaveBeenLastCalledWith(`${coreDescription}?`);
     expect(launches()).toEqual([
       { action: 'folder', effortId: worktreeId, checkoutGeneration, confirmed: true },
       { action: 'resume', effortId: claudeId, surface: 'claude', confirmed: true },
       {
         action: 'new',
-        effortId: alternate.id,
+        effortId: prId,
         surface: 'codex',
-        checkoutGeneration: alternate.checkoutGeneration,
+        checkoutGeneration: coreGeneration,
         confirmed: true,
       },
     ]);

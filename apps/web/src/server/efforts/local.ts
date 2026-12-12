@@ -16,7 +16,7 @@ import {
   timestamp,
   type EffortCommand,
 } from './runtime';
-import type { RegisteredRepository } from './registry';
+import { repoSlug, type RegisteredRepository } from './registry';
 
 export interface Worktree {
   path: string;
@@ -30,6 +30,7 @@ export interface LocalGit extends LocalReader {
   efforts: GitBranchEffort[];
   roots: (LocalRepository & { branch?: string })[];
   branchHeads?: Map<string, string>;
+  coreCheckouts?: Record<string, string>;
 }
 
 export function parseWorktrees(raw: string): Worktree[] {
@@ -52,6 +53,37 @@ export function parseWorktrees(raw: string): Worktree[] {
       },
     ];
   });
+}
+
+export async function inspectCoreCheckout(
+  worktrees: string,
+  slug: string,
+  git: (args: string[], cwd: string) => Promise<string>,
+): Promise<{ path: string; generation: string } | undefined> {
+  // Git prints the primary first, even when invoked from a linked checkout.
+  const [primary] = parseWorktrees(worktrees.split('\0\0', 1)[0] ?? '');
+  if (!primary || /[\u0000-\u001f\u007f]/u.test(primary.path)) return undefined;
+  const { path } = primary;
+  try {
+    const generation = await checkoutGeneration(primary, true);
+    if (!generation) return undefined;
+    const [origin, roots] = await Promise.all([
+      git(['config', '--local', '--get', 'remote.origin.url'], path),
+      git(['rev-parse', '--show-toplevel', '--absolute-git-dir'], path),
+    ]);
+    const [workingRoot, gitDir] = roots.trimEnd().split('\n');
+    if (
+      repoSlug(origin)?.toLowerCase() !== slug.toLowerCase() ||
+      workingRoot !== path ||
+      gitDir !== join(path, '.git') ||
+      (await checkoutGeneration(primary, true)) !== generation
+    ) {
+      return undefined;
+    }
+    return { path, generation };
+  } catch {
+    return undefined;
+  }
 }
 
 interface Branch {
@@ -144,6 +176,9 @@ export async function localGit(
       const trunk = repo.defaultBranch ?? (originHead.trim().slice(7) || 'main');
       const branches = parseBranches(branchLines);
       const worktrees = parseWorktrees(worktreeLines);
+      const coreCheckout = inspectCoreCheckout(worktreeLines, repo.slug, (args, path) =>
+        run('git', args, path),
+      );
       const repoFields = {
         family: repo.family,
         repository: repo.slug,
@@ -211,7 +246,14 @@ export async function localGit(
           oid ? [[`${repo.slug.toLowerCase()}:${ref}`, oid] as const] : [],
         ),
       );
-      return { efforts, roots: roots.length ? roots : [repo], failures: 0, branchHeads };
+      const core = await coreCheckout;
+      return {
+        efforts,
+        roots: roots.length ? roots : [repo],
+        failures: 0,
+        branchHeads,
+        coreCheckouts: core ? { [repo.slug.toLowerCase()]: core.generation } : undefined,
+      };
     } catch {
       return { efforts: [], roots: [repo], failures: 1 };
     }
@@ -220,6 +262,7 @@ export async function localGit(
     efforts: results.flatMap((result) => result.efforts),
     roots: results.flatMap((result) => result.roots),
     branchHeads: new Map(results.flatMap((result) => [...(result.branchHeads ?? [])])),
+    coreCheckouts: Object.assign({}, ...results.map((result) => result.coreCheckouts)),
     failures: results.reduce((sum, result) => sum + result.failures, 0),
   };
 }

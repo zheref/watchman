@@ -32,21 +32,30 @@ test('linked dashboard tiles and effort controls visibly brighten in reduced mot
         access: { canWrite: false, canViewPrivate: false },
         health: [],
         families: [],
-        efforts: [],
+        efforts: [
+          {
+            id: 'issue:example/repo:1',
+            title: 'Blocked example',
+            family: 'tools',
+            repository: 'example/repo',
+            type: 'issue',
+            status: 'blocked',
+            stale: false,
+            updatedAt: '2026-12-10T11:00:00Z',
+            links: [],
+          },
+        ],
       },
     }),
   );
   await page.goto('/');
+  await expect(page.getByTestId('live-effort-status')).toContainText('Efforts collected');
   const tile = page.locator('[data-tile-slot="attention"] [data-part="root"]');
   const innerLink = tile.locator('[data-part="body"] a').first();
-  const search = page.getByRole('textbox', { name: 'Search efforts' });
-  const filter = page.getByRole('combobox', { name: 'Filter status' });
   const button = page.getByRole('button', { name: 'Customise tiles' });
 
   const targets = [
     [tile, innerLink],
-    [search, search],
-    [filter, filter],
     [button, button],
   ] as const;
   for (const [surface, hoverTarget] of targets) {
@@ -55,6 +64,19 @@ test('linked dashboard tiles and effort controls visibly brighten in reduced mot
     await expect(surface).toHaveCSS('background-image', 'none');
     const normal = await backgroundBrightness(surface);
     await hoverTarget.hover();
+    await expect(surface).toHaveCSS('background-image', /linear-gradient/);
+    expect(await backgroundBrightness(surface)).toBeGreaterThan(normal);
+  }
+  await page.goto('/efforts');
+  for (const surface of [
+    page.getByRole('textbox', { name: 'Search efforts' }),
+    page.getByRole('combobox', { name: 'Filter status' }),
+  ]) {
+    await surface.scrollIntoViewIfNeeded();
+    await page.mouse.move(0, 0);
+    await expect(surface).toHaveCSS('background-image', 'none');
+    const normal = await backgroundBrightness(surface);
+    await surface.hover();
     await expect(surface).toHaveCSS('background-image', /linear-gradient/);
     expect(await backgroundBrightness(surface)).toBeGreaterThan(normal);
   }
