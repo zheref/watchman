@@ -44,6 +44,122 @@ const snapshot = {
     },
   ],
 };
+const prId = 'pull-request:example/watchman:9';
+const issueId = 'issue:example/watchman:12';
+const repo = 'example/watchman';
+const branch = 'codex/metro-work';
+const github = `https://github.com/${repo}`;
+const worktreeId = 'worktree:example/watchman:abc';
+const checkoutGeneration = 'a'.repeat(64);
+const codexId = '87845be5-1fe0-4a7b-b99b-51988f9aa021';
+const claudeId = 'session:claude:176455cf-2d8d-4841-875d-f40c42eb3ca8';
+const grouped = {
+  ...snapshot,
+  access: {
+    ...snapshot.access,
+    canOpenFolder: true,
+    launchSurfaces: ['codex', 'claude'],
+    resumeSessionIds: [`session:codex:${codexId}`, claudeId],
+  },
+  families: [{ id: 'tools', name: 'Tools', repositories: [repo] }],
+  efforts: [
+    {
+      ...snapshot.efforts[0],
+      id: prId,
+      number: 9,
+      title: 'Deliver Metro shortcuts',
+      repository: repo,
+      headRepository: repo,
+      type: 'pull-request',
+      status: 'in-review',
+      stale: false,
+      branch,
+      closingIssues: [issueId],
+      links: [
+        { label: 'GitHub', url: `${github}/pull/9` },
+        { label: 'Issue #12', url: `${github}/issues/12` },
+      ],
+    },
+    {
+      ...snapshot.efforts[0],
+      id: issueId,
+      number: 12,
+      title: 'Fix shortcut contrast',
+      repository: repo,
+      status: 'blocked',
+      links: [{ label: 'GitHub', url: `${github}/issues/12` }],
+    },
+    {
+      ...snapshot.efforts[0],
+      id: `branch:${repo}:${branch}`,
+      number: undefined,
+      title: branch,
+      repository: repo,
+      type: 'branch',
+      status: 'ongoing',
+      stale: false,
+      branch,
+      links: [{ label: 'GitHub branch', url: `${github}/tree/${branch}` }],
+    },
+    {
+      ...snapshot.efforts[0],
+      id: worktreeId,
+      number: undefined,
+      title: 'Metro checkout',
+      repository: repo,
+      type: 'worktree',
+      status: 'ongoing',
+      stale: false,
+      branch,
+      path: '/tmp/metro-checkout',
+      checkoutGeneration,
+      note: 'Find the checkout from a tile',
+      updatedAt: '2026-12-10T12:00:00Z',
+      links: [],
+    },
+    {
+      ...snapshot.efforts[0],
+      id: `session:codex:${codexId}`,
+      number: undefined,
+      title: 'Metro implementation',
+      repository: repo,
+      type: 'session',
+      status: 'ongoing',
+      stale: false,
+      branch,
+      surface: 'Codex',
+      sessionWorktreeId: worktreeId,
+      links: [{ label: 'Open in Codex', url: `codex://threads/${codexId}` }],
+    },
+    {
+      ...snapshot.efforts[0],
+      id: claudeId,
+      number: undefined,
+      title: 'Metro review',
+      repository: repo,
+      type: 'session',
+      status: 'ongoing',
+      stale: false,
+      branch,
+      surface: 'Claude Code',
+      sessionWorktreeId: worktreeId,
+      links: [],
+    },
+    {
+      ...snapshot.efforts[0],
+      id: 'branch:example/watchman:local-draft',
+      number: undefined,
+      title: 'Unpublished draft',
+      repository: repo,
+      type: 'branch',
+      status: 'ongoing',
+      branch: 'local-draft',
+      stale: false,
+      links: [],
+    },
+  ],
+};
+
 let root: Root;
 let container: HTMLDivElement;
 const click = async (button: HTMLElement) => act(async () => button.click());
@@ -149,6 +265,133 @@ describe('interactive efforts', () => {
       confirmed: true,
     });
     expect(container.textContent).toContain('Saved');
+  });
+  it('counts and filters folded records, and keeps original actions inside the fold', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (url) =>
+        String(url).endsWith('/actions')
+          ? ({ ok: true, json: async () => ({ message: 'Saved' }) } as Response)
+          : ({ ok: true, json: async () => grouped } as Response),
+      );
+    window.confirm = vi.fn(() => true);
+    await load();
+
+    expect(container.querySelectorAll('article')).toHaveLength(2);
+    const tile = container.querySelector('article')!;
+    const standalone = container.querySelectorAll('article').item(1);
+    expect(tile.querySelector('h3')?.textContent).toBe('#9 · Deliver Metro shortcuts');
+    expect(tile.textContent).toContain('blocked · stale');
+    expect(standalone.querySelector('[aria-label="Branch"]')).toBeNull();
+    expect(container.textContent).toContain('Showing 2 of 2 matching efforts');
+    expect(container.querySelector('[aria-label="Tools"]')?.textContent).toContain('2 efforts');
+    expect(container.querySelector('[aria-label="Tools"] time')?.getAttribute('datetime')).toBe(
+      '2026-12-10T12:00:00Z',
+    );
+    for (const [label, href] of [
+      ['PR #9', `${github}/pull/9`],
+      ['Issue #12', `${github}/issues/12`],
+      ['Branch', `${github}/tree/${branch}`],
+    ]) {
+      const links = tile.querySelectorAll(`a[aria-label="${label}"]`);
+      expect(links).toHaveLength(1);
+      expect(links.item(0).getAttribute('href')).toBe(href);
+    }
+    const records = tile.querySelector('details')!;
+    expect(records.open).toBe(false);
+    expect(records.querySelector('summary')?.textContent).toContain('Connected records · 6');
+    await click(records.querySelector('summary')!);
+    expect(records.open).toBe(true);
+    const issue = Array.from(records.querySelectorAll('section')).find((member) =>
+      member.querySelector('h4')?.textContent?.includes('Fix shortcut contrast'),
+    )!;
+    const issueActions = issue.querySelector('details')!;
+    await click(issueActions.querySelector('summary')!);
+    await change(issue.querySelector<HTMLInputElement>('[aria-label="body"]')!, 'Clear the block');
+    await click(issue.querySelector('button')!);
+    const action = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/actions'));
+    expect(JSON.parse(String(action?.[1]?.body))).toEqual({
+      kind: 'comment',
+      effortId: issueId,
+      body: 'Clear the block',
+      confirmed: true,
+    });
+
+    await change(container.querySelector('[aria-label="Search efforts"]')!, 'shortcut contrast');
+    await change(container.querySelector('[aria-label="Filter type"]')!, 'session');
+    expect(container.querySelectorAll('article')).toHaveLength(1);
+    expect(container.querySelector('article h3')?.textContent).toBe('#9 · Deliver Metro shortcuts');
+    await click(button('List'));
+    expect(container.textContent).toContain('Showing 1 of 1 matching effort');
+    await click(button('Family panorama'));
+    expect(
+      container
+        .querySelector('[aria-label="Efforts grouped by family"]')
+        ?.querySelectorAll('article'),
+    ).toHaveLength(1);
+  });
+  it('sends confirmed launches with the exact session or observed checkout generation', async () => {
+    const checkout = grouped.efforts.find((row) => row.id === worktreeId)!;
+    const alternate = {
+      ...checkout,
+      id: 'worktree:example/watchman:def',
+      path: '/tmp/metro-second',
+      checkoutGeneration: 'b'.repeat(64),
+    };
+    const unverified = {
+      ...checkout,
+      id: 'worktree:example/watchman:unverified',
+      path: '/tmp/metro-unverified',
+      checkoutGeneration: undefined,
+    };
+    const inventory = { ...grouped, efforts: [...grouped.efforts, alternate, unverified] };
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (url) =>
+        String(url).endsWith('/launch')
+          ? ({ ok: true, json: async () => ({ ok: true }) } as Response)
+          : ({ ok: true, json: async () => inventory } as Response),
+      );
+    const confirm = vi.fn(() => true);
+    window.confirm = confirm;
+    await load();
+    const launches = () =>
+      fetchMock.mock.calls
+        .filter(([url]) => String(url).endsWith('/launch'))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+    const folder = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open /tmp/metro-checkout in Finder"]',
+    )!;
+    const otherFolder = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open /tmp/metro-second in Finder"]',
+    )!;
+    const otherNew = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="New Codex in /tmp/metro-second"]',
+    )!;
+    expect(folder.textContent).toBe('Finder 1');
+    expect(otherFolder.textContent).toBe('Finder 2');
+    expect(otherNew.textContent).toBe('New 2\nCodex');
+    expect(otherNew.title).toBe('New Codex in /tmp/metro-second');
+    expect(container.querySelector('button[aria-label*="metro-unverified"]')).toBeNull();
+    confirm.mockReturnValueOnce(false);
+    await click(folder);
+    expect(confirm).toHaveBeenLastCalledWith('Open /tmp/metro-checkout in Finder?');
+    expect(launches()).toEqual([]);
+    await click(folder);
+    await click(container.querySelector('button[aria-label^="Resume Claude"]')!);
+    await click(otherNew);
+    expect(launches()).toEqual([
+      { action: 'folder', effortId: worktreeId, checkoutGeneration, confirmed: true },
+      { action: 'resume', effortId: claudeId, surface: 'claude', confirmed: true },
+      {
+        action: 'new',
+        effortId: alternate.id,
+        surface: 'codex',
+        checkoutGeneration: alternate.checkoutGeneration,
+        confirmed: true,
+      },
+    ]);
+    expect(container.textContent).toContain('Opened on this Mac.');
   });
   it('finds issue numbers and shows each matching family beyond the page limit', async () => {
     const many = {

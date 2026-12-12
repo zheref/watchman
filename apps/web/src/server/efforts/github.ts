@@ -19,6 +19,11 @@ interface Message {
   submittedAt?: string;
 }
 
+interface IssueReference {
+  number: number;
+  repository?: { nameWithOwner: string };
+}
+
 interface GithubNode {
   number: number;
   title: string;
@@ -34,13 +39,15 @@ interface GithubNode {
   headRefName?: string;
   headRefOid?: string;
   headRepository?: { nameWithOwner: string };
+  repository?: { nameWithOwner: string };
   labels?: { nodes: { name: string }[] };
   assignees?: { totalCount: number };
   comments?: { nodes: Message[] };
   reviews?: { nodes: Message[] };
   closingIssuesReferences?: {
-    nodes: { number: number; repository: { nameWithOwner: string } }[];
-  };
+    nodes: (IssueReference | null)[];
+    pageInfo?: Page<IssueReference>['pageInfo'];
+  } | null;
 }
 
 interface Page<T> {
@@ -48,15 +55,37 @@ interface Page<T> {
   pageInfo: { endCursor: string | null; hasNextPage: boolean };
 }
 interface QueryResult<T> {
-  data?: Record<string, { page?: Page<T>; defaultBranchRef?: { name: string } } | null>;
+  data?: Record<
+    string,
+    { page?: Page<T>; pull?: { page?: Page<T> }; defaultBranchRef?: { name: string } } | null
+  >;
   errors?: { type?: string; message?: string; path?: (string | number)[] }[];
   terminal?: boolean;
 }
 
 export interface GithubEffort extends Effort {
-  headRepository?: string;
   githubHeadOid?: string;
-  closingIssues?: string[];
+}
+
+export interface GitBranchEffort extends Effort {
+  /** Raw commit identity stays on the server. */
+  gitHeadOid?: string;
+  managedContainer?: string;
+}
+
+const REPOSITORY = /^[\w.-]+\/[\w.-]+$/;
+
+function repositorySlug(value: string | undefined): string | undefined {
+  return value && REPOSITORY.test(value) ? value : undefined;
+}
+
+function closingIssueIds(nodes: readonly (IssueReference | null)[]): string[] {
+  return nodes.flatMap((issue) => {
+    const repository = repositorySlug(issue?.repository?.nameWithOwner);
+    return issue && repository && Number.isSafeInteger(issue.number) && issue.number > 0
+      ? [`issue:${repository.toLowerCase()}:${issue.number}`]
+      : [];
+  });
 }
 
 export function githubStatus(kind: Kind, row: GithubNode): EffortStatus {
@@ -107,6 +136,7 @@ export function toGithubEffort(
   const updatedAt = timestamp(row.updatedAt);
   if (!updatedAt || !Number.isSafeInteger(row.number) || row.number < 1) return null;
   const route = kind === 'issue' ? 'issues' : 'pull';
+  const headRepository = repositorySlug(row.headRepository?.nameWithOwner);
   return {
     id: `${kind}:${repo.slug.toLowerCase()}:${row.number}`,
     title: redactedText(row.title, 180) ?? `#${row.number}`,
@@ -127,11 +157,17 @@ export function toGithubEffort(
     ],
     number: row.number,
     branch: row.headRefName,
-    headRepository: row.headRepository?.nameWithOwner,
+    headRepository,
     githubHeadOid: row.headRefOid,
-    closingIssues: row.closingIssuesReferences?.nodes.map(
-      (issue) => `issue:${issue.repository.nameWithOwner.toLowerCase()}:${issue.number}`,
-    ),
+    defaultBranch:
+      headRepository?.toLowerCase() === repo.slug.toLowerCase() &&
+      !!repo.defaultBranch &&
+      row.headRefName === repo.defaultBranch
+        ? true
+        : undefined,
+    closingIssues: row.closingIssuesReferences
+      ? closingIssueIds(row.closingIssuesReferences.nodes)
+      : undefined,
   };
 }
 
@@ -143,7 +179,10 @@ const FIELDS = `
 const PR_FIELDS = `
   mergedAt isDraft headRefName headRefOid headRepository { nameWithOwner }
   reviews(last:1) { nodes { bodyText submittedAt } }
-  closingIssuesReferences(first:20) { nodes { number repository { nameWithOwner } } }
+  closingIssuesReferences(first:20) {
+    nodes { number repository { nameWithOwner } }
+    pageInfo { endCursor hasNextPage }
+  }
 `;
 
 function queryFor(tasks: Task[]): string {
@@ -197,6 +236,70 @@ async function loadPages<T>(query: string, run: EffortCommand): Promise<QueryRes
   }
 }
 
+interface ClosingPageTask {
+  effort: GithubEffort;
+  cursor: string;
+  seen: Set<string>;
+  failed: () => void;
+}
+
+function checkClosingPage(
+  row: GithubNode,
+  effort: GithubEffort,
+  failed: () => void,
+): ClosingPageTask[] {
+  const page = row.closingIssuesReferences;
+  if (page === null) failed();
+  if (!page) return [];
+  if (page.nodes.length !== effort.closingIssues?.length) failed();
+  if (!page.pageInfo?.hasNextPage) return [];
+  const cursor = page.pageInfo.endCursor;
+  if (cursor) return [{ effort, cursor, seen: new Set([cursor]), failed }];
+  failed();
+  return [];
+}
+
+async function loadClosingPages(tasks: ClosingPageTask[], run: EffortCommand): Promise<void> {
+  while (tasks.length) {
+    const batches: ClosingPageTask[][] = [];
+    for (let i = 0; i < tasks.length; i += 8) batches.push(tasks.slice(i, i + 8));
+    const pages = await inBatches(batches, 3, (group) => {
+      const fields = group.map(({ effort, cursor }, index) => {
+        const [owner, name] = effort.repository.split('/');
+        return `r${index}:repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}) {
+          pull:pullRequest(number:${effort.number}) {
+            page:closingIssuesReferences(first:100,after:${JSON.stringify(cursor)}) {
+              nodes { number repository { nameWithOwner } }
+              pageInfo { endCursor hasNextPage }
+            }
+          }
+        }`;
+      });
+      return loadPages<IssueReference>(`query { ${fields.join('\n')} }`, run);
+    });
+    tasks = batches.flatMap((group, batchIndex) =>
+      group.flatMap((task, index) => {
+        const page = pages[batchIndex]?.data?.[`r${index}`]?.pull?.page;
+        if (!page?.nodes || !page.pageInfo) {
+          task.failed();
+          return [];
+        }
+        const ids = closingIssueIds(page.nodes);
+        task.effort.closingIssues = [...new Set([...(task.effort.closingIssues ?? []), ...ids])];
+        if (ids.length !== page.nodes.length) task.failed();
+        const { hasNextPage, endCursor } = page.pageInfo;
+        if (!hasNextPage) return [];
+        if (!endCursor || task.seen.has(endCursor)) {
+          task.failed();
+          return [];
+        }
+        task.seen.add(endCursor);
+        return [{ ...task, cursor: endCursor }];
+      }),
+    );
+  }
+}
+
 function mayRetry<T>(response: QueryResult<T> | undefined, alias: string): boolean {
   if (response?.terminal) return false;
   const errors = (response?.errors ?? []).filter((error) => !error.path || error.path[0] === alias);
@@ -223,6 +326,7 @@ export async function githubEfforts(
     { repo, kind: 'pull-request', closed, incremental: !!updatedSince },
   ]);
   const efforts: GithubEffort[] = [];
+  const closingPages: ClosingPageTask[] = [];
   const failures = new Set<string>();
   const failedCollections = new Set<string>();
   const visited = new Map<string, Set<string>>();
@@ -286,8 +390,11 @@ export async function githubEfforts(
         if (!row) continue;
         const effort = toGithubEffort(task, row);
         if (!effort || (updatedSince && effort.updatedAt < updatedSince)) continue;
-        if (!oldestClosed || (effort.closedAt && effort.closedAt >= oldestClosed))
+        if (!oldestClosed || (effort.closedAt && effort.closedAt >= oldestClosed)) {
           efforts.push(effort);
+          if (task.kind === 'pull-request')
+            closingPages.push(...checkClosingPage(row, effort, () => failed(task)));
+        }
       }
       const { hasNextPage, endCursor } = page.pageInfo;
       if (!hasNextPage) continue;
@@ -307,6 +414,7 @@ export async function githubEfforts(
     }
     tasks = next;
   }
+  await loadClosingPages(closingPages, run);
   return { efforts, failures: failures.size, failedCollections };
 }
 
@@ -330,7 +438,18 @@ export async function githubEffortByNumber(
       await run('gh', ['api', 'graphql', '--hostname', 'github.com', '-f', `query=${query}`]),
     ) as { data?: { repository?: { item?: GithubNode } } };
     const row = response.data?.repository?.item;
-    return row ? toGithubEffort({ repo, kind }, row) : null;
+    if (!row) return null;
+    const effort = toGithubEffort({ repo, kind }, row);
+    if (!effort) return null;
+    let incomplete = false;
+    if (kind === 'pull-request')
+      await loadClosingPages(
+        checkClosingPage(row, effort, () => {
+          incomplete = true;
+        }),
+        run,
+      );
+    return incomplete ? null : effort;
   } catch {
     return null;
   }
@@ -338,7 +457,7 @@ export async function githubEffortByNumber(
 
 interface BranchNode {
   name: string;
-  target?: { committedDate?: string; messageHeadline?: string };
+  target?: { oid?: string; committedDate?: string; messageHeadline?: string };
   associatedPullRequests?: { nodes: GithubNode[] };
 }
 
@@ -346,10 +465,17 @@ export function toRemoteBranch(
   repo: RegisteredRepository,
   row: BranchNode,
   trunk?: string,
-): Effort | null {
+): GitBranchEffort | null {
   const committed = timestamp(row.target?.committedDate);
   if (!committed || !row.name || row.name === trunk) return null;
-  const pr = row.associatedPullRequests?.nodes[0];
+  const pr = row.associatedPullRequests?.nodes.find(
+    (candidate) =>
+      candidate.headRepository?.nameWithOwner.toLowerCase() === repo.slug.toLowerCase() &&
+      candidate.headRefName === row.name &&
+      !!row.target?.oid &&
+      row.target.oid === candidate.headRefOid,
+  );
+  const prRepo = repositorySlug(pr?.repository?.nameWithOwner);
   const prUpdated = timestamp(pr?.updatedAt);
   const note = redactedText(row.target?.messageHeadline);
   const ref = row.name.split('/').map(encodeURIComponent).join('/');
@@ -360,6 +486,8 @@ export function toRemoteBranch(
     repository: repo.slug,
     type: 'branch',
     branch: row.name,
+    gitHeadOid: row.target?.oid,
+    sourceUpdatedAt: prUpdated ? committed : undefined,
     status: pr ? githubStatus('pull-request', pr) : 'ongoing',
     stale: false,
     updatedAt: prUpdated && prUpdated > committed ? prUpdated : committed,
@@ -371,11 +499,11 @@ export function toRemoteBranch(
         label: 'GitHub branch',
         url: `https://github.com/${repo.slug}/tree/${ref}`,
       },
-      ...(pr && Number.isSafeInteger(pr.number) && pr.number > 0
+      ...(pr && prRepo && Number.isSafeInteger(pr.number) && pr.number > 0
         ? [
             {
               label: `PR #${pr.number}`,
-              url: `https://github.com/${repo.slug}/pull/${pr.number}`,
+              url: `https://github.com/${prRepo}/pull/${pr.number}`,
             },
           ]
         : []),
@@ -386,11 +514,11 @@ export function toRemoteBranch(
 export async function githubBranches(
   repositories: RegisteredRepository[],
   run: EffortCommand,
-): Promise<{ efforts: Effort[]; failures: number }> {
+): Promise<{ efforts: GitBranchEffort[]; failures: number }> {
   let tasks: { repo: RegisteredRepository; cursor?: string }[] = repositories.map((repo) => ({
     repo,
   }));
-  const efforts: Effort[] = [];
+  const efforts: GitBranchEffort[] = [];
   const failures = new Set<string>();
   const visited = new Map<string, Set<string>>();
   while (tasks.length) {
@@ -403,9 +531,9 @@ export async function githubBranches(
         return `r${index}:repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}) {
           defaultBranchRef { name }
           page:refs(refPrefix:"refs/heads/",first:100${after}) {
-            nodes { name target {... on Commit { committedDate messageHeadline }}
+            nodes { name target {... on Commit { oid committedDate messageHeadline }}
               associatedPullRequests(first:1,orderBy:{field:UPDATED_AT,direction:DESC}) {
-                nodes { number state closedAt mergedAt isDraft mergeStateStatus updatedAt labels(first:10) { nodes { name } } }
+                nodes { number state closedAt mergedAt isDraft mergeStateStatus updatedAt headRefOid headRefName headRepository { nameWithOwner } repository { nameWithOwner } labels(first:10) { nodes { name } } }
               }
             }
             pageInfo { endCursor hasNextPage }

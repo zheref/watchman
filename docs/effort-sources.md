@@ -2,7 +2,8 @@
 
 Almighty combines GitHub and local effort records on the Watchman server. Authenticated LAN
 clients receive tracked repository, issue, PR, branch, worktree and Hatsu summaries. Private
-Codex and Claude Code session rows and local worktree paths appear on privileged connections.
+Codex, Claude Code, Grok Build and Antigravity CLI session rows and local worktree paths appear
+on authenticated loopback connections.
 The server filters text for common credential formats and local paths and limits note length.
 Links come from verified repository references and Codex UUIDs.
 
@@ -64,6 +65,26 @@ thresholds are finite positive numbers. Open records are flagged stale when thei
 last observed activity reaches the threshold. The activity flag is independent of
 the record's status.
 
+## How the board groups efforts
+
+Each PR leads one card. GitHub closing references and explicit Nen assignments link issues,
+including across repositories. Each PR shows its linked issue URLs even when an issue falls
+outside the loaded history. Without a matching PR, an issue or branch can lead the card.
+The board groups records before applying filters and keeps each source record available for
+its own links and actions.
+
+Git links use the PR's head repository and case-sensitive branch name. A closed PR needs a
+matching branch or worktree tip to absorb Git rows. A detached checkout created by Watchman
+links to a PR when its registered managed location and exact tip identify one same-repository
+PR. When a ref has several possible PRs, an exact tip match can identify one. For branches without an explicit issue assignment, a
+leading issue number or an `issue-` marker can link an unambiguous number in the same
+repository. Reused or ambiguous refs and unresolved issues stay visible when a reliable link
+is unavailable. Private chats group by their verified worktree or a unique verified non-default
+branch. Default-branch chats and chats with uncertain checkout context stay separate.
+
+An open blocked record makes its card blocked. Any open stale member marks the card stale.
+The card shows the newest activity and the newest timestamped note from its members.
+
 ## Status and history
 
 | Status    | Evidence                                                                                                                                          |
@@ -83,10 +104,13 @@ use the latest available timestamped comment, review, phase note or manifest sta
 All open GitHub issues, PRs and branches are paginated. Default history includes records
 closed within the last 30 days. The older-history switch pages through the remaining
 closed GitHub records. Local Nen phases and run manifests use the same date filter.
-Private chat discovery is bounded to the latest 120 candidates across the last 30
-days of Codex daily logs, its archive, and the Claude Code project directories for
-discovered checkouts. Each candidate reads at most 256 KiB. Completed turns describe
-chat activity. Delivery state comes from the issue, PR and Nen sources.
+The private session inventory returns up to 120 recent sessions. Codex discovery checks the last
+30 days of daily logs and the archive. Claude Code discovery checks project logs for tracked
+checkouts. Grok Build discovery uses session IDs and timestamps from tracked workspaces' prompt
+history. Antigravity CLI discovery uses the latest conversation per tracked workspace and that
+conversation database's file timestamps. Grok and Antigravity rows display harness labels and
+timing metadata. Antigravity databases are never read. Session file reads are bounded to
+256 KiB. A completed turn describes chat activity. Delivery state comes from GitHub and Nen.
 
 The first read starts the live scan and returns available sources while the rest load. The in-process cache combines concurrent reads
 for each source. GitHub discovery is cached for 15 minutes, local discovery for

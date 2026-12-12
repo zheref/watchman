@@ -65,6 +65,17 @@ export const effortStatusStyles: Record<
   },
 };
 
+const shortcutPaths = {
+  'pull-request':
+    'M7 3a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm0 14a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm10 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4ZM7 7v10m10 0V9a4 4 0 0 0-4-4m0 0 2-2m-2 2 2 2',
+  issue: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 7v5m0 4h.01',
+  branch:
+    'M7 3a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm0 14a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm10-14a2 2 0 1 0 0 4 2 2 0 0 0 0-4ZM7 7v10m10-10a5 5 0 0 1-5 5H7',
+  folder: 'M3 18h18V7h-9l-2-2H3v13ZM3 9h18',
+  resume: 'M4 12a8 8 0 1 1 2 5.3M4 7v5h5m2-4 5 4-5 4V8Z',
+  new: 'M3 4h18v16H3zM12 8v8m-4-4h8',
+};
+
 const staleFlagPath = 'M5 21V4m0 1c2-2 5-2 8 0s5 2 7 0v10c-2 2-4 2-7 0s-6-2-8 0';
 const staleTint = '#ffa7a7';
 
@@ -101,4 +112,8 @@ export function StatusGlyph({ status, size }: { status: EffortStatus; size: numb
 
 export function StaleFlag({ size = 16 }: { size?: number }) {
   return <Glyph path={staleFlagPath} color={staleTint} size={size} />;
+}
+
+export function ShortcutGlyph({ kind }: { kind: keyof typeof shortcutPaths }) {
+  return <Glyph path={shortcutPaths[kind]} size={19} />;
 }

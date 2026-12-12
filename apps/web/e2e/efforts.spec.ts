@@ -158,9 +158,177 @@ test('Metro glyphs preserve the effort labels and mark stale work independently'
   const review = page.getByRole('article').filter({ hasText: 'Review the engine' });
   const shell = page.getByRole('article').filter({ hasText: 'Build the shell' });
   await expect(review.getByText('in review · stale')).toBeVisible();
-  await expect(review.locator('svg path').last()).toHaveAttribute('d', stalePath!);
-  await expect(shell.locator('svg path').last()).not.toHaveAttribute('d', stalePath!);
+  await expect(review.getByText('in review · stale').locator('svg path').last()).toHaveAttribute(
+    'd',
+    stalePath!,
+  );
+  await expect(shell.getByText('ongoing', { exact: true }).locator('svg path')).not.toHaveAttribute(
+    'd',
+    stalePath!,
+  );
   await staleFilter.click();
   await expect(staleFilter).toHaveAttribute('aria-pressed', 'true');
   await expect(shell).toHaveCount(0);
+});
+
+const repo = 'example/repo';
+const github = `https://github.com/${repo}`;
+const issueId = `issue:${repo}:12`;
+const branch = 'codex/metro';
+const worktreeId = `worktree:${repo}:metro`;
+const checkoutGeneration = 'a'.repeat(64);
+const sessionId = 'session:claude:176455cf-2d8d-4841-875d-f40c42eb3ca8';
+
+const linkedRows = [
+  {
+    ...snapshot.efforts[0],
+    id: `pull-request:${repo}:9`,
+    number: 9,
+    branch,
+    headRepository: repo,
+    closingIssues: [issueId],
+    links: [
+      { label: 'GitHub', url: `${github}/pull/9` },
+      { label: 'Issue #12', url: `${github}/issues/12` },
+    ],
+  },
+  {
+    ...snapshot.efforts[1],
+    id: issueId,
+    number: 12,
+    status: 'blocked',
+    links: [{ label: 'GitHub', url: `${github}/issues/12` }],
+  },
+  {
+    ...snapshot.efforts[1],
+    id: `branch:${repo}:${branch}`,
+    type: 'branch',
+    title: branch,
+    branch,
+    links: [{ label: 'GitHub branch', url: `${github}/tree/${branch}` }],
+  },
+];
+const localRows = [
+  {
+    ...snapshot.efforts[1],
+    id: worktreeId,
+    title: 'Metro worktree',
+    branch,
+    path: '/tmp/metro',
+    checkoutGeneration,
+    type: 'worktree',
+  },
+  {
+    ...snapshot.efforts[1],
+    id: `worktree:${repo}:metro-alternate`,
+    title: 'Alternate Metro worktree',
+    branch,
+    path: '/tmp/metro-alternate',
+    checkoutGeneration: 'b'.repeat(64),
+    type: 'worktree',
+  },
+  {
+    ...snapshot.efforts[1],
+    id: sessionId,
+    title: 'Metro implementation',
+    branch,
+    type: 'session',
+    surface: 'Claude Code',
+    sessionWorktreeId: worktreeId,
+  },
+];
+
+test('LAN uses a single PR tile with direct GitHub shortcuts in every view', async ({ page }) => {
+  await page.route('**/api/efforts**', (route) =>
+    route.fulfill({ json: { ...snapshot, efforts: [...linkedRows, ...localRows] } }),
+  );
+  await page.goto('/');
+  const tiles = page.getByRole('article').filter({
+    has: page.getByRole('heading', { name: '#9 · Review the engine' }),
+  });
+  await expect(tiles).toHaveCount(1);
+  await expect(page.getByText('Showing 1 of 1 matching effort')).toBeVisible();
+  await expect(tiles.getByText('blocked · stale')).toBeVisible();
+  await expect(tiles.getByRole('link', { name: 'PR #9' })).toHaveAttribute(
+    'href',
+    `${github}/pull/9`,
+  );
+  await expect(tiles.getByRole('link', { name: 'Issue #12' })).toHaveAttribute(
+    'href',
+    `${github}/issues/12`,
+  );
+  await expect(tiles.getByRole('link', { name: 'Branch' })).toHaveAttribute(
+    'href',
+    `${github}/tree/${branch}`,
+  );
+  const shortcuts = tiles.getByRole('group', { name: 'Effort shortcuts' });
+  await expect(shortcuts.getByRole('button')).toHaveCount(0);
+  await expect(shortcuts.getByRole('link')).toHaveCount(3);
+  await page.getByLabel('Search efforts').fill('Build the shell');
+  await page.getByLabel('Filter type').selectOption('issue');
+  await page.getByRole('button', { name: 'List', exact: true }).click();
+  await expect(tiles).toHaveCount(1);
+  await page.getByRole('button', { name: 'Family panorama' }).click();
+  await expect(page.getByLabel('Efforts grouped by family')).toContainText('1 of 1 effort');
+  await expect(tiles).toHaveCount(1);
+});
+
+test('authenticated localhost exposes local shortcuts and original connected actions', async ({
+  page,
+}) => {
+  await page.route('**/api/efforts**', (route) =>
+    route.fulfill({
+      json: {
+        ...snapshot,
+        access: {
+          canWrite: true,
+          canViewPrivate: true,
+          canOpenFolder: true,
+          launchSurfaces: ['claude'],
+          resumeSessionIds: [sessionId],
+        },
+        efforts: [...linkedRows, ...localRows],
+      },
+    }),
+  );
+  await page.route('**/api/efforts/launch', async (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      effortId: worktreeId,
+      action: 'folder',
+      checkoutGeneration,
+      confirmed: true,
+    });
+    await route.fulfill({ json: { ok: true } });
+  });
+  await page.goto('/');
+  const tile = page.getByRole('article').filter({
+    has: page.getByRole('heading', { name: '#9 · Review the engine' }),
+  });
+  await expect(
+    tile.getByRole('button', { name: 'New Claude in /tmp/metro', exact: true }),
+  ).toHaveText('New 1 Claude');
+  const alternateNew = tile.getByRole('button', { name: 'New Claude in /tmp/metro-alternate' });
+  await expect(alternateNew).toHaveText('New 2 Claude');
+  await expect(alternateNew).toHaveAttribute('title', 'New Claude in /tmp/metro-alternate');
+  await expect(
+    tile.getByRole('button', { name: /Resume Claude.*Metro implementation/ }),
+  ).toBeVisible();
+  const folder = tile.getByRole('button', { name: 'Open /tmp/metro in Finder', exact: true });
+  await expect(folder).toBeVisible();
+  await expect(folder).toHaveText('Finder 1');
+  await expect(
+    tile.getByRole('button', { name: 'Open /tmp/metro-alternate in Finder' }),
+  ).toHaveText('Finder 2');
+  page.once('dialog', (dialog) => {
+    expect(dialog.message()).toBe('Open /tmp/metro in Finder?');
+    return dialog.accept();
+  });
+  await folder.click();
+  await expect(tile.getByText('Opened on this Mac.')).toBeVisible();
+  const connected = tile.locator('details').first();
+  await expect(connected).not.toHaveAttribute('open', '');
+  await connected.locator('summary').first().click();
+  await expect(connected.getByText('/tmp/metro', { exact: true })).toBeVisible();
+  await expect(connected.getByRole('heading', { name: '#12 · Build the shell' })).toBeVisible();
+  await expect(connected.getByText('Actions', { exact: true })).toHaveCount(5);
 });

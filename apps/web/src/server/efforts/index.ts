@@ -7,9 +7,11 @@ import {
   githubCollection,
   githubEffortByNumber,
   githubEfforts,
+  type GitBranchEffort,
   type GithubEffort,
 } from './github';
 import { localGit, localHatsu, validCheckout, type LocalGit } from './local';
+import { managedWorktreeContainer } from './managedWorktree';
 import {
   assembleRegistry,
   githubCatalog,
@@ -25,6 +27,7 @@ import { privateSessions } from './sessions';
 const MINUTE = 60_000;
 export const CLOSED_DAYS = 30;
 const DAY = 24 * 60 * MINUTE;
+const PRIVATE_SESSION_SOURCE = 'Codex, Claude Code, Grok Build, and Antigravity CLI';
 
 interface Options {
   includeOlder?: boolean;
@@ -135,10 +138,17 @@ function protectRefs(row: Effort): Effort {
   }
   if (effort.branch && redactedText(effort.branch, 1_024) !== effort.branch) {
     delete effort.branch;
+    delete effort.branchPullRequestIds;
     delete effort.expectedHeadOid;
     delete effort.worktreeEligible;
     effort.links = effort.links.filter((link) => !link.url.includes('/tree/'));
   }
+  if (effort.assignments)
+    effort.assignments = effort.assignments.map((assignment) =>
+      assignment.branch && redactedText(assignment.branch, 1_024) !== assignment.branch
+        ? { ...assignment, branch: undefined }
+        : assignment,
+    );
   effort.links = [...new Map(effort.links.map((link) => [link.url, link])).values()];
   return effort;
 }
@@ -151,16 +161,38 @@ function deduplicate<T extends Effort>(rows: T[]) {
   return [...unique.values()];
 }
 
+function mergeBranchRows(rows: GitBranchEffort[]): GitBranchEffort[] {
+  const branches = new Map<string, GitBranchEffort>();
+  const other: GitBranchEffort[] = [];
+  for (const row of rows) {
+    if (row.type !== 'branch') {
+      other.push(row);
+      continue;
+    }
+    const previous = branches.get(row.id);
+    const latest =
+      previous &&
+      (previous.sourceUpdatedAt ?? previous.updatedAt) >= (row.sourceUpdatedAt ?? row.updatedAt)
+        ? previous
+        : row;
+    const duplicate = latest === row ? previous : row;
+    const remoteLink = duplicate?.links.filter(({ label }) => label === 'GitHub branch') ?? [];
+    branches.set(row.id, { ...latest, links: [...latest.links, ...remoteLink] });
+  }
+  return [...branches.values(), ...other];
+}
+
 export function combineEfforts(
   remote: GithubEffort[],
-  local: Effort[],
+  local: GitBranchEffort[],
   config: Config,
   now: Date,
   cutoff: string | undefined,
   privileged: boolean,
   branchHeads?: ReadonlyMap<string, string>,
 ): Effort[] {
-  const branches = new Map<string, GithubEffort>();
+  const branches = new Map<string, GithubEffort[]>();
+  const managedPulls = new Map<string, GithubEffort[]>();
   const openIssues = new Map<string, GithubEffort>();
   const prefer = (prev: GithubEffort | undefined, pr: GithubEffort) =>
     !prev ||
@@ -169,9 +201,24 @@ export function combineEfforts(
   const remoteRows = deduplicate(remote);
   for (const item of remoteRows) {
     if (item.type !== 'pull-request') continue;
-    if (item.branch && item.headRepository?.toLowerCase() === item.repository.toLowerCase()) {
-      const key = gitKey(item.repository, item.branch);
-      if (prefer(branches.get(key), item)) branches.set(key, item);
+    if (item.branch && item.headRepository && !item.defaultBranch) {
+      const key = gitKey(item.headRepository, item.branch);
+      const candidates = branches.get(key) ?? [];
+      candidates.push(item);
+      branches.set(key, candidates);
+    }
+    if (
+      item.branch &&
+      item.headRepository?.toLowerCase() === item.repository.toLowerCase() &&
+      /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(item.githubHeadOid ?? '')
+    ) {
+      const key = managedWorktreeContainer(
+        item.repository,
+        `${item.branch}@${item.githubHeadOid?.toLowerCase()}`,
+      );
+      const pulls = managedPulls.get(key) ?? [];
+      pulls.push(item);
+      managedPulls.set(key, pulls);
     }
     if (!item.closedAt)
       for (const issue of item.closingIssues ?? []) {
@@ -193,8 +240,6 @@ export function combineEfforts(
       effort.worktreeEligible = branchHead?.toLowerCase() === row.githubHeadOid?.toLowerCase();
     }
     delete effort.githubHeadOid;
-    delete effort.headRepository;
-    delete effort.closingIssues;
     const pr = !effort.closedAt && effort.type === 'issue' ? openIssues.get(effort.id) : undefined;
     if (pr && ['pending', 'ongoing', 'in-review'].includes(effort.status)) {
       effort.status = pr.status;
@@ -217,30 +262,71 @@ export function combineEfforts(
       }
     return effort;
   });
-  const byBranch = local.map((row): Effort => {
-    const effort = { ...row };
-    if (!privileged) delete effort.path;
-    const pr =
-      effort.branch && effort.type !== 'session'
-        ? branches.get(gitKey(effort.repository, effort.branch))
-        : undefined;
-    if (!pr) return effort;
-    return {
-      ...effort,
-      status: pr.status,
-      updatedAt: [effort.updatedAt, pr.updatedAt].sort().at(-1) ?? effort.updatedAt,
-      closedAt: pr.closedAt,
-      links: [...effort.links, ...pr.links.map((link) => ({ ...link, label: `PR #${pr.number}` }))],
-    };
+  const byBranch = mergeBranchRows(local).flatMap((row): Effort[] => {
+    if (row.type === 'session' && !privileged) return [];
+    const { gitHeadOid, managedContainer, ...effort } = row;
+    if (!privileged) {
+      delete effort.path;
+      delete effort.sessionWorktreeId;
+      delete effort.verifiedSessionBranch;
+      delete effort.checkoutGeneration;
+    }
+    if (effort.defaultBranch || (effort.type !== 'branch' && effort.type !== 'worktree'))
+      return [effort];
+
+    const candidates = effort.branch
+      ? (branches.get(gitKey(effort.repository, effort.branch)) ?? [])
+      : effort.type === 'worktree' && managedContainer
+        ? (managedPulls.get(managedContainer) ?? []).filter(
+            (pr) => pr.repository.toLowerCase() === effort.repository.toLowerCase(),
+          )
+        : [];
+    if (!effort.branch && candidates.length !== 1) return [effort];
+    const exact = gitHeadOid
+      ? candidates.filter((pr) => pr.githubHeadOid?.toLowerCase() === gitHeadOid.toLowerCase())
+      : [];
+    if (gitHeadOid) effort.branchPullRequestIds = exact.map(({ id }) => id);
+    const open = candidates.filter((pr) => !pr.closedAt && pr.status !== 'cancelled');
+    const exactOpen = exact.filter((pr) => !pr.closedAt && pr.status !== 'cancelled');
+    const previousClose = candidates.some(
+      (pr) => pr.closedAt && (effort.sourceUpdatedAt ?? effort.updatedAt) <= pr.closedAt,
+    );
+    const plausible = !effort.branch
+      ? exact
+      : exactOpen.length
+        ? exactOpen
+        : open.length && !previousClose
+          ? open
+          : exact;
+    const pr = plausible.length === 1 ? plausible[0] : undefined;
+    if (!pr || effort.status === 'blocked') return [effort];
+    return [
+      {
+        ...effort,
+        status: pr.status,
+        sourceUpdatedAt: effort.sourceUpdatedAt ?? effort.updatedAt,
+        updatedAt: pr.updatedAt > effort.updatedAt ? pr.updatedAt : effort.updatedAt,
+        closedAt: pr.closedAt,
+        links: [
+          ...effort.links,
+          ...pr.links.map((link) => ({ ...link, label: `PR #${pr.number}` })),
+        ],
+      },
+    ];
   });
   return deduplicate([...github, ...byBranch])
     .filter((row) => !cutoff || !row.closedAt || row.closedAt >= cutoff)
-    .map((row) => ({
-      ...row,
-      stale:
-        !row.closedAt &&
-        now.getTime() - Date.parse(row.updatedAt) >= staleHours(row, config) * 60 * MINUTE,
-    }))
+    .map((row) => {
+      const threshold = now.getTime() - staleHours(row, config) * 60 * MINUTE;
+      return {
+        ...row,
+        stale: !row.closedAt && Date.parse(row.updatedAt) <= threshold,
+        sourceStale:
+          !row.closedAt && row.sourceUpdatedAt
+            ? Date.parse(row.sourceUpdatedAt) <= threshold
+            : undefined,
+      };
+    })
     .map(protectRefs)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
 }
@@ -281,10 +367,10 @@ export function createEffortReader(
   const mutations = new Map<string, { item: GithubEffort; observedAt: number }>();
   const recent = new SourceCache<GithubEffort[]>('GitHub recent history', 5 * MINUTE, [], MINUTE);
   const older = new SourceCache<GithubEffort[]>('GitHub full history', 10 * MINUTE, [], MINUTE);
-  const refs = new SourceCache<Effort[]>('GitHub branches', 5 * MINUTE, [], MINUTE);
+  const refs = new SourceCache<GitBranchEffort[]>('GitHub branches', 5 * MINUTE, [], MINUTE);
   const git = new SourceCache<LocalGit>('Git worktrees and branches', MINUTE, EMPTY_GIT);
   const hatsu = new SourceCache<Effort[]>('Hatsu and Nen', 2 * MINUTE, []);
-  const sessions = new SourceCache<Effort[]>('Codex and Claude Code', MINUTE, []);
+  const sessions = new SourceCache<Effort[]>(PRIVATE_SESSION_SOURCE, MINUTE, []);
 
   async function loadRegistry(at: Date, refresh: boolean) {
     const [remote, local] = await Promise.all([
@@ -354,7 +440,7 @@ export function createEffortReader(
       : {
           value: [],
           health: {
-            source: 'Codex and Claude Code',
+            source: PRIVATE_SESSION_SOURCE,
             status: 'disabled',
             message: 'Available on privileged connections.',
           } as const,
@@ -412,7 +498,7 @@ export function createEffortReader(
     const oldest = new Date(at.getTime() - CLOSED_DAYS * DAY).toISOString();
     const { repositories } = await loadRegistry(at, refresh);
     const local = git.read(at, refresh, async () => {
-      const value = await localGit(repositories, run);
+      const value = await localGit(repositories, run, config.home);
       return healthForFailures(value, value.failures, 'checkout', !value.roots.length);
     });
     const history = includeOlder ? older : recent;

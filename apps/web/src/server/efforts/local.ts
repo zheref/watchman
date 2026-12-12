@@ -2,8 +2,10 @@ import 'server-only';
 
 import { createHash } from 'node:crypto';
 import { lstat, realpath } from 'node:fs/promises';
-import { basename, isAbsolute, join } from 'node:path';
-import type { Effort } from '@/lib/efforts';
+import { basename, dirname, isAbsolute, join } from 'node:path';
+import type { Effort, EffortAssignment } from '@/lib/efforts';
+import type { GitBranchEffort } from './github';
+import { checkoutGeneration } from './checkout-generation';
 import {
   below,
   boundedText,
@@ -25,7 +27,8 @@ export interface Worktree {
 type LocalRepository = RegisteredRepository & { path: string };
 type LocalReader = { efforts: Effort[]; failures: number };
 export interface LocalGit extends LocalReader {
-  roots: LocalRepository[];
+  efforts: GitBranchEffort[];
+  roots: (LocalRepository & { branch?: string })[];
   branchHeads?: Map<string, string>;
 }
 
@@ -83,10 +86,41 @@ function branchUrl(repo: RegisteredRepository, branch: string) {
   return `https://github.com/${repo.slug}/tree/${branch.split('/').map(encodeURIComponent).join('/')}`;
 }
 
+async function detachedManagedContainer(
+  tree: Worktree,
+  repo: RegisteredRepository,
+  managedRoot: string | undefined,
+): Promise<string | undefined> {
+  if (
+    !managedRoot ||
+    tree.branch ||
+    basename(tree.path).toLowerCase() !== basename(repo.slug).toLowerCase()
+  )
+    return undefined;
+  const parent = dirname(tree.path);
+  const name = basename(parent);
+  if (dirname(parent) !== managedRoot || !/^almighty-[a-f0-9]{16}$/.test(name)) return undefined;
+  try {
+    return (await realpath(tree.path)) === tree.path &&
+      (await lstat(join(tree.path, '.git'))).isFile()
+      ? name
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function localGit(
   repos: RegisteredRepository[],
   run: EffortCommand,
+  home?: string,
 ): Promise<LocalGit> {
+  const managedRoot = await (home
+    ? realpath(home).then(
+        (path) => join(path, '.codex', 'worktrees'),
+        () => undefined,
+      )
+    : undefined);
   const available = repos.filter((repo): repo is LocalRepository => !!repo.path);
   const results = await inBatches(available, 6, async (repo): Promise<LocalGit> => {
     try {
@@ -115,33 +149,40 @@ export async function localGit(
         repository: repo.slug,
         stale: false,
       };
-      const efforts: Effort[] = branches
+      const efforts: GitBranchEffort[] = branches
         .filter(({ ref }) => ref !== trunk)
-        .map(({ ref, updatedAt, note, published }) => ({
+        .map(({ ref, updatedAt, note, published, oid }) => ({
           ...repoFields,
           id: `branch:${repo.slug.toLowerCase()}:${ref}`,
           title: redactedText(ref, 180) ?? 'Local branch',
           type: 'branch',
           branch: ref,
+          gitHeadOid: oid,
           status: 'ongoing',
           updatedAt,
           note,
           noteAt: note ? updatedAt : undefined,
           links: published ? [{ label: 'GitHub branch', url: branchUrl(repo, ref) }] : [],
         }));
-      const roots = worktrees.map(({ path }) => ({ ...repo, path }));
+      const roots = worktrees.map(({ path, branch }) => ({
+        ...repo,
+        path,
+        branch,
+        defaultBranch: trunk,
+      }));
       // Duplicate names are legal for detached checkouts and forced linked branches.
       for (const tree of worktrees) {
         if (tree.branch === trunk && tree === worktrees[0]) continue;
         const branch = branches.find(({ ref }) => ref === tree.branch);
-        const updated =
+        const [updated, generation, managedContainer] = await Promise.all([
           branch?.updatedAt ??
-          timestamp(
-            await run('git', ['show', '-s', '--format=%cI', tree.head], repo.path).then(
-              (value) => value.trim(),
-              () => '',
+            run('git', ['show', '-s', '--format=%cI', tree.head], repo.path).then(
+              (value) => timestamp(value.trim()),
+              () => undefined,
             ),
-          );
+          checkoutGeneration(tree),
+          tree === worktrees[0] ? undefined : detachedManagedContainer(tree, repo, managedRoot),
+        ]);
         if (!updated) continue;
         const key = createHash('sha256').update(tree.path).digest('hex').slice(0, 32);
         efforts.push({
@@ -150,6 +191,10 @@ export async function localGit(
           title: redactedText(tree.branch, 180) ?? `Detached checkout · ${tree.head.slice(0, 8)}`,
           type: 'worktree',
           branch: tree.branch,
+          defaultBranch: tree.branch === trunk || undefined,
+          gitHeadOid: tree.head,
+          managedContainer,
+          checkoutGeneration: generation,
           status: 'ongoing',
           updatedAt: updated,
           note: branch?.note,
@@ -192,15 +237,29 @@ interface PhaseRead {
   };
 }
 
+function issueId(value: unknown, codes: Readonly<Record<string, unknown>>): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const match = /^([\w.-]+(?:\/[\w.-]+)?)#([1-9]\d*)$/.exec(value);
+  if (!match?.[1] || !Number.isSafeInteger(Number(match[2]))) return undefined;
+  const repo = match[1].includes('/') ? match[1] : codes[match[1].toUpperCase()];
+  return typeof repo === 'string' && /^[\w.-]+\/[\w.-]+$/.test(repo)
+    ? `issue:${repo.toLowerCase()}:${match[2]}`
+    : undefined;
+}
+
 export function phaseEffort(
   repo: RegisteredRepository,
   row: PhaseRead,
   ledger: Record<string, unknown>,
+  codes: Readonly<Record<string, unknown>> = {},
+  assignments?: EffortAssignment[],
 ): Effort | null {
   const latest = row.newest;
   const updatedAt = timestamp(latest?.endedAt ?? row.modifiedAt ?? latest?.startedAt);
   const createdAt = timestamp(latest?.startedAt);
   if (row.state !== 'ok' || !row.effort || !latest || !updatedAt) return null;
+  const assignedIssue = issueId(row.effort, codes);
+  const branch = !assignedIssue && row.effort.includes('/') ? row.effort : undefined;
   const phase = redactedText(latest.phase, 60) ?? 'Recorded phase';
   const entry = Array.isArray(ledger.phases) ? object(ledger.phases.at(-1)) : {};
   const status = latest.exitCode
@@ -223,7 +282,15 @@ export function phaseEffort(
     closedAt: status === 'finished' ? updatedAt : undefined,
     note: redactedText(entry?.note) ?? `${phase} · ${latest.endedAt ? 'ended' : 'started'}`,
     noteAt: updatedAt,
-    branch: row.effort.includes('/') ? row.effort : undefined,
+    branch,
+    defaultBranch: !!branch && branch === repo.defaultBranch ? true : undefined,
+    assignments:
+      assignedIssue || assignments?.length
+        ? [
+            ...(assignedIssue ? [{ issueId: assignedIssue, at: updatedAt }] : []),
+            ...(assignments ?? []),
+          ]
+        : undefined,
     links: [],
     model: redactedText(entry?.model, 60),
     effort: redactedText(entry?.dial, 60),
@@ -231,9 +298,33 @@ export function phaseEffort(
   };
 }
 
+function manifestAssignment(
+  repo: RegisteredRepository,
+  entry: Record<string, unknown>,
+  codes: Readonly<Record<string, unknown>>,
+): EffortAssignment | null {
+  const at = timestamp(entry.recordedAt ?? entry.at ?? entry.appendedAt);
+  if (!at) return null;
+  const issue = issueId(entry.issue, codes);
+  const number = typeof entry.pr === 'number' ? entry.pr : 0;
+  const pullRequestId =
+    Number.isSafeInteger(number) && number > 0
+      ? `pull-request:${repo.slug.toLowerCase()}:${number}`
+      : undefined;
+  const branch =
+    typeof entry.branch === 'string' &&
+    !!entry.branch &&
+    entry.branch !== repo.defaultBranch &&
+    redactedText(entry.branch, 1_024) === entry.branch
+      ? entry.branch
+      : undefined;
+  return issue || pullRequestId ? { at, issueId: issue, pullRequestId, branch } : null;
+}
+
 export function manifestEffort(
   repo: RegisteredRepository,
   record: Record<string, unknown>,
+  codes: Readonly<Record<string, unknown>> = {},
 ): Effort | null {
   if (
     record.contract !== 'nen.run/v1' ||
@@ -248,7 +339,7 @@ export function manifestEffort(
   const claims = Array.isArray(record.claims) ? record.claims.map(object) : [];
   const prs = Array.isArray(record.prs) ? record.prs.map(object) : [];
   const events = [...parked, ...claims, ...prs].flatMap((entry) => {
-    const at = timestamp(entry.at ?? entry.appendedAt);
+    const at = timestamp(entry.recordedAt ?? entry.at ?? entry.appendedAt);
     return at ? [at] : [];
   });
   const updatedAt = [startedAt, ...events].sort().at(-1) ?? startedAt;
@@ -257,6 +348,9 @@ export function manifestEffort(
       typeof entry.issue === 'string' &&
       !claims.some((claim) => claim.issue === entry.issue && String(claim.at) > String(entry.at)),
   );
+  const assignments = [...claims, ...prs, ...unresolved]
+    .map((entry) => manifestAssignment(repo, entry, codes))
+    .filter((assignment) => assignment !== null);
   return {
     id: `hatsu:${repo.slug.toLowerCase()}:run:${record.id}`,
     title: redactedText(record.id, 180) ?? 'Hatsu run',
@@ -267,6 +361,7 @@ export function manifestEffort(
     stale: false,
     createdAt: startedAt,
     updatedAt,
+    assignments: assignments.length ? assignments : undefined,
     note: unresolved.length
       ? `${unresolved.length} parked ${unresolved.length === 1 ? 'issue' : 'issues'}`
       : `${claims.length} claimed · ${prs.length} pull requests recorded`,
@@ -302,6 +397,39 @@ export async function localHatsu(
       const data = JSON.parse(body) as { efforts?: PhaseRead[] };
       if (!Array.isArray(data.efforts)) return { efforts: [], failures: 1 };
       let failures = Number(data.efforts.some((row) => row.state !== 'ok'));
+      const localRepo = worktrees.roots.find((tree) => tree.slug === repo.slug) ?? repo;
+      const registry = await safeRecord(join(repo.path, 'nen', 'repos.json'), [repo.path]).catch(
+        () => ({}),
+      );
+      const codes = object(object(registry).product_codes);
+      const runs = await directory(runRoot).catch(() => {
+        failures = 1;
+        return [];
+      });
+      const assignmentsByEffort = new Map<string, EffortAssignment[]>();
+      const manifests = await inBatches(
+        runs.filter((entry) => entry.isFile() && entry.name.endsWith('.json')),
+        12,
+        async (entry) => {
+          const path = join(runRoot, entry.name);
+          const record = await safeRecord(path, [runRoot]).catch((): Record<string, unknown> => {
+            failures = 1;
+            return {};
+          });
+          const manifest = manifestEffort(localRepo, record, codes);
+          if (manifest && Array.isArray(record.prs)) {
+            for (const pr of record.prs.map(object)) {
+              if (typeof pr.effort !== 'string') continue;
+              const assignment = manifestAssignment(localRepo, pr, codes);
+              if (!assignment?.pullRequestId) continue;
+              const list = assignmentsByEffort.get(pr.effort) ?? [];
+              list.push(assignment);
+              assignmentsByEffort.set(pr.effort, list);
+            }
+          }
+          return manifest;
+        },
+      );
       const phases = await inBatches(data.efforts, 12, async (row) => {
         const note =
           row.path && row.state === 'ok'
@@ -310,24 +438,8 @@ export async function localHatsu(
                 return {};
               })
             : {};
-        return phaseEffort(repo, row, note);
+        return phaseEffort(localRepo, row, note, codes, assignmentsByEffort.get(row.effort ?? ''));
       });
-      const runs = await directory(runRoot).catch(() => {
-        failures = 1;
-        return [];
-      });
-      const manifests = await inBatches(
-        runs.filter((entry) => entry.isFile() && entry.name.endsWith('.json')),
-        12,
-        async (entry) => {
-          const path = join(runRoot, entry.name);
-          const record = await safeRecord(path, [runRoot]).catch(() => {
-            failures = 1;
-            return {};
-          });
-          return manifestEffort(repo, record);
-        },
-      );
       return {
         efforts: [...phases, ...manifests].filter((effort): effort is Effort => !!effort),
         failures,

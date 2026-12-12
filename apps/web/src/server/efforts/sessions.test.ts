@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -180,5 +180,130 @@ describe('privileged session excerpts', () => {
     } finally {
       await rm(temp, { recursive: true, force: true });
     }
+  });
+});
+
+describe('metadata-only private sessions', () => {
+  it('uses exact workspace identity and conversation activity without returning raw contents', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'efforts-harnesses-'));
+    const home = await realpath(temp);
+    try {
+      const primary = {
+        ...repo,
+        path: join(home, 'watchman'),
+        branch: 'main',
+        defaultBranch: 'main',
+      };
+      const checkout = { ...primary, path: join(home, 'linked'), branch: 'grok/feature' };
+      const worktreeId = 'worktree:example/watchman:abcd';
+      await mkdir(join(primary.path, '.git'), { recursive: true });
+      await mkdir(checkout.path);
+      await writeFile(join(checkout.path, '.git'), 'gitdir: /fixture/git');
+      const first = new Date(Date.now() + 1_000).toISOString();
+      const last = new Date(Date.now() + 2_000).toISOString();
+      const unrelatedId = 'f1234567-89ab-cdef-8901-23456789abcd';
+      const grok = join(
+        home,
+        '.grok',
+        'sessions',
+        checkout.path.replaceAll('/', '%2F'),
+        'prompt_history.jsonl',
+      );
+      const agy = join(home, '.gemini', 'antigravity-cli');
+      const db = join(agy, 'conversations', id + '.db');
+      await mkdir(dirname(grok), { recursive: true });
+      await mkdir(dirname(db), { recursive: true });
+      await mkdir(join(agy, 'cache'), { recursive: true });
+      await writeFile(
+        grok,
+        lines(
+          { session_id: id, timestamp: first, prompt: 'private text' },
+          { session_id: id, timestamp: last, prompt: 'latest private text' },
+          { session_id: unrelatedId, timestamp: '2000-01-01T10:00:00.000Z' },
+          { session_id: '../../invalid', timestamp: last },
+        ),
+      );
+      await writeFile(db, 'private database');
+      await utimes(db, new Date(first), new Date(first));
+      await symlink(db, join(agy, 'conversations', unrelatedId + '.db'));
+      await writeFile(
+        join(agy, 'cache', 'last_conversations.json'),
+        JSON.stringify({
+          [primary.path]: id,
+          [checkout.path]: unrelatedId,
+          '/different/checkout': id,
+        }),
+      );
+
+      const result = await privateSessions(home, new Date(last), [primary], {
+        roots: [primary, checkout],
+        failures: 0,
+        efforts: [
+          {
+            id: worktreeId,
+            title: 'Linked checkout',
+            family: repo.family,
+            repository: repo.slug,
+            type: 'worktree',
+            status: 'ongoing',
+            stale: false,
+            path: checkout.path,
+            branch: checkout.branch,
+            updatedAt: first,
+            links: [],
+          },
+        ],
+      });
+      expect(result.failures).toBe(0);
+      expect(result.efforts).toHaveLength(3);
+      expect(result.efforts).toContainEqual(
+        expect.objectContaining({
+          id: 'session:grok:' + id,
+          path: checkout.path,
+          sessionWorktreeId: worktreeId,
+          updatedAt: last,
+          createdAt: first,
+        }),
+      );
+      expect(
+        result.efforts.find((row) => row.id === 'session:grok:' + unrelatedId),
+      ).not.toHaveProperty('path');
+      expect(result.efforts).toContainEqual(
+        expect.objectContaining({
+          id: 'session:antigravity:' + id,
+          path: primary.path,
+          updatedAt: first,
+        }),
+      );
+      expect(
+        result.efforts.find((row) => row.id === 'session:antigravity:' + id)?.sessionWorktreeId,
+      ).toBeUndefined();
+      expect(JSON.stringify(result)).not.toMatch(/private text|private database/);
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps changed and default workspace branches from supplying fold evidence', () => {
+    const parsed = (gitBranch: string, branch: string) =>
+      parseSession(
+        { path: '/fixture/log', surface: 'claude', mtime: at },
+        lines({
+          type: 'user',
+          sessionId: id,
+          cwd: repo.path,
+          gitBranch,
+          timestamp: at,
+          message: { content: 'prompt' },
+        }),
+        {
+          ...context,
+          roots: [{ ...repo, defaultBranch: 'main' }],
+          checkouts: new Map([[repo.path, { branch, createdAt: before }]]),
+        },
+      );
+    expect(parsed('main', 'main')?.verifiedSessionBranch).toBeUndefined();
+    expect(parsed('feature', 'main')?.path).toBeUndefined();
+    expect(parsed('feature', 'feature')?.verifiedSessionBranch).toBe(true);
   });
 });

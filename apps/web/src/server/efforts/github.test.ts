@@ -77,10 +77,20 @@ describe('GitHub effort states', () => {
   });
 
   it('derives remote branch activity and delivery from its associated PR', () => {
+    const oid = 'ab'.repeat(20);
+    const matched = {
+      ...base,
+      state: 'MERGED',
+      mergedAt: after,
+      headRefOid: oid,
+      headRefName: 'work/feature',
+      headRepository: { nameWithOwner: repo.slug },
+      repository: { nameWithOwner: repo.slug },
+    };
     const row = {
       name: 'work/feature',
-      target: { committedDate: before, messageHeadline: 'Implemented' },
-      associatedPullRequests: { nodes: [{ ...base, state: 'MERGED', mergedAt: after }] },
+      target: { oid, committedDate: before, messageHeadline: 'Implemented' },
+      associatedPullRequests: { nodes: [matched] },
     };
     expect(toRemoteBranch(repo, row, 'main')).toMatchObject({
       id: 'branch:example/watchman:work/feature',
@@ -90,6 +100,19 @@ describe('GitHub effort states', () => {
       closedAt: after,
     });
     expect(toRemoteBranch(repo, { ...row, name: 'main' }, 'main')).toBeNull();
+    for (const unrelated of [
+      { ...matched, headRefOid: 'cd'.repeat(20) },
+      { ...matched, headRefName: 'work/Feature' },
+      { ...matched, headRepository: { nameWithOwner: 'fork/watchman' } },
+    ]) {
+      expect(
+        toRemoteBranch(repo, { ...row, associatedPullRequests: { nodes: [unrelated] } }),
+      ).toMatchObject({
+        status: 'ongoing',
+        updatedAt: before,
+        closedAt: undefined,
+      });
+    }
     expect(toRemoteBranch(repo, { name: 'no-commit' }, 'main')).toBeNull();
   });
 });
@@ -170,6 +193,38 @@ describe('GitHub pagination', () => {
       .fn<EffortCommand>()
       .mockResolvedValue(payload({ r0: page([base], 'same'), r1: page([], null, true) }));
     expect((await githubEfforts([repo], run, undefined, false)).failures).toBe(1);
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it('follows additional closing issue pages and retains cross-repository references', async () => {
+    const issue1 = { number: 2, repository: { nameWithOwner: repo.slug } };
+    const issue2 = { number: 8, repository: { nameWithOwner: 'example/other' } };
+    const first = { ...base, closingIssuesReferences: page([issue1], 'nested').page };
+    const run = vi
+      .fn<EffortCommand>()
+      .mockResolvedValueOnce(payload({ r0: page([]), r1: page([first]) }))
+      .mockResolvedValueOnce(payload({ r0: { pull: page([issue1, issue2]) } }));
+    const result = await githubEfforts([repo], run, undefined, false);
+    expect(result.failures).toBe(0);
+    expect(result.efforts[0]?.closingIssues).toEqual([
+      'issue:example/watchman:2',
+      'issue:example/other:8',
+    ]);
+    expect(run.mock.calls[1]?.[1].at(-1)).toContain(
+      'closingIssuesReferences(first:100,after:"nested")',
+    );
+  });
+
+  it('marks partial closing references degraded and preserves refs from readable pages', async () => {
+    const issue = { number: 2, repository: { nameWithOwner: repo.slug } };
+    const first = { ...base, closingIssuesReferences: page([issue], 'same').page };
+    const run = vi
+      .fn<EffortCommand>()
+      .mockResolvedValueOnce(payload({ r0: page([]), r1: page([first]) }))
+      .mockResolvedValueOnce(payload({ r0: { pull: page([], 'same') } }));
+    const result = await githubEfforts([repo], run, undefined, false);
+    expect(result.efforts[0]?.closingIssues).toEqual(['issue:example/watchman:2']);
+    expect(result.failedCollections).toEqual(new Set(['example/watchman:pull-request']));
     expect(run).toHaveBeenCalledTimes(2);
   });
 

@@ -2,15 +2,12 @@
 
 import { chakra } from '@chakra-ui/react';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import {
-  EFFORT_STATUSES,
-  EFFORT_TYPES,
-  type Effort,
-  type EffortSnapshot,
-  type EffortSourceHealth,
-} from '@/lib/efforts';
+import { EFFORT_STATUSES, EFFORT_TYPES, type Effort, type EffortSourceHealth } from '@/lib/efforts';
 import { HorizontalStrip } from '@/components/metro/HorizontalStrip';
+import type { EffortResponse } from '@/lib/controls';
+import { foldEfforts, type FoldedEffort } from '@/lib/foldEfforts';
 import { effortStatusStyles, FamilyGlyph, StaleFlag, StatusGlyph } from './EffortGlyph';
+import { EffortQuickLinks } from './EffortQuickLinks';
 import { orderFamilies, readFamilyOrder, saveFamilyOrder, type FamilyOrder } from './familyOrder';
 
 const tileFocus = {
@@ -49,10 +46,6 @@ const glyphs: Record<string, string> = {
   hatsu: '✦',
 };
 const label = (s: string) => s.replaceAll('-', ' ');
-type Snapshot = EffortSnapshot & {
-  access: { canWrite: boolean; canViewPrivate: boolean; canWriteCode?: boolean };
-  refreshing?: boolean;
-};
 
 export function localTime(value: string, now = Date.now()) {
   const date = new Date(value);
@@ -394,20 +387,101 @@ function Actions({
   );
 }
 
-function EffortCard({
+function EffortStatus({ effort }: { effort: Effort }) {
+  return (
+    <chakra.span
+      display="inline-flex"
+      alignItems="center"
+      gap="1.5"
+      fontSize="sm"
+      color={effortStatusStyles[effort.status].tint}
+      whiteSpace="nowrap"
+    >
+      <Dot color={effortStatusStyles[effort.status].tint} />
+      <StatusGlyph status={effort.status} size={17} />
+      {label(effort.status)}
+      {effort.stale && (
+        <>
+          {' · '}
+          <StaleFlag size={15} />
+          stale
+        </>
+      )}
+    </chakra.span>
+  );
+}
+
+function EffortDetails({ effort, source = false }: { effort: Effort; source?: boolean }) {
+  const updatedAt = (source ? effort.sourceUpdatedAt : undefined) ?? effort.updatedAt;
+  const time = localTime(updatedAt);
+  const noteTime = effort.noteAt && localTime(effort.noteAt);
+  return (
+    <>
+      {effort.note && (
+        <chakra.p mt="2" color="#d0d0d0" overflowWrap="anywhere">
+          {effort.note}
+          {noteTime && (
+            <>
+              {' · '}
+              <time dateTime={effort.noteAt}>
+                {noteTime.relative} · {noteTime.absolute}
+              </time>
+            </>
+          )}
+        </chakra.p>
+      )}
+      {effort.path && (
+        <chakra.p mt="2" color="#d0d0d0" overflowWrap="anywhere">
+          {effort.type === 'worktree' ? 'Worktree' : 'Path'} <code>{effort.path}</code>
+          {effort.locked === undefined ? '' : effort.locked ? ' · locked' : ' · unlocked'}
+        </chakra.p>
+      )}
+      <chakra.p mt="3" color="#b8b8b8" fontSize="sm">
+        Updated{' '}
+        <time dateTime={updatedAt} title={time.absolute}>
+          {time.relative} · {time.absolute}
+        </time>
+      </chakra.p>
+    </>
+  );
+}
+
+type EffortCardAccess = EffortResponse['access'];
+type OnActionDone = (runId?: string) => void;
+
+function RecordActions({
   effort,
-  familyName,
-  canWrite,
-  canWriteCode,
+  access,
   onDone,
 }: {
   effort: Effort;
-  familyName: string;
-  canWrite: boolean;
-  canWriteCode: boolean;
-  onDone: (runId?: string) => void;
+  access: EffortCardAccess;
+  onDone: OnActionDone;
 }) {
-  const time = localTime(effort.updatedAt);
+  const canAct =
+    effort.type === 'issue' ||
+    effort.type === 'pull-request' ||
+    effort.type === 'branch' ||
+    effort.type === 'worktree' ||
+    (effort as Effort & { canStop?: boolean }).canStop;
+  return access.canWrite && canAct ? (
+    <Actions effort={effort} onDone={onDone} canWriteCode={access.canWriteCode === true} />
+  ) : null;
+}
+
+function EffortCard({
+  effort,
+  members,
+  familyName,
+  access,
+  onDone,
+}: {
+  effort: Effort;
+  members: Effort[];
+  familyName: string;
+  access: EffortCardAccess;
+  onDone: OnActionDone;
+}) {
   return (
     <chakra.article
       bg="bg.panel"
@@ -443,67 +517,42 @@ function EffortCard({
             {effort.title}
           </chakra.h3>
         </chakra.div>
-        <chakra.span
-          display="inline-flex"
-          alignItems="center"
-          gap="1.5"
-          fontSize="sm"
-          color={effortStatusStyles[effort.status].tint}
-          whiteSpace="nowrap"
-        >
-          <Dot color={effortStatusStyles[effort.status].tint} />
-          <StatusGlyph status={effort.status} size={17} />
-          {label(effort.status)}
-          {effort.stale && (
-            <>
-              {' · '}
-              <StaleFlag size={15} />
-              stale
-            </>
-          )}
-        </chakra.span>
+        <EffortStatus effort={effort} />
       </chakra.div>
-      {effort.note && (
-        <chakra.p mt="2" color="#d0d0d0" overflowWrap="anywhere">
-          {effort.note}
-          {effort.noteAt && (
-            <>
-              {' '}
-              ·{' '}
-              <time dateTime={effort.noteAt}>
-                {localTime(effort.noteAt).relative} · {localTime(effort.noteAt).absolute}
-              </time>
-            </>
-          )}
-        </chakra.p>
+      <EffortQuickLinks effort={effort} members={members} access={access} />
+      <EffortDetails effort={effort} />
+      {members.length > 1 ? (
+        <chakra.details mt="3">
+          <chakra.summary cursor="pointer" py="2" minHeight="44px" _focusVisible={tileFocus}>
+            Connected records · {members.length}
+          </chakra.summary>
+          <chakra.div display="grid" gap="3" mt="2">
+            {members.map((member) => (
+              <chakra.section
+                key={member.id}
+                borderTop="1px solid"
+                borderColor="#555"
+                pt="3"
+                overflowWrap="anywhere"
+              >
+                <chakra.h4 fontWeight="semibold">
+                  {member.number != null && `#${member.number} · `}
+                  {member.title}
+                </chakra.h4>
+                <chakra.p color="fg.muted" fontSize="sm">
+                  {label(member.type)} · {member.repository}
+                  {member.surface && ` · ${member.surface}`}
+                </chakra.p>
+                <EffortStatus effort={{ ...member, stale: member.sourceStale ?? member.stale }} />
+                <EffortDetails effort={member} source />
+                <RecordActions effort={member} access={access} onDone={onDone} />
+              </chakra.section>
+            ))}
+          </chakra.div>
+        </chakra.details>
+      ) : (
+        <RecordActions effort={members[0] ?? effort} access={access} onDone={onDone} />
       )}
-      {effort.path && (
-        <chakra.p mt="2" color="#d0d0d0" overflowWrap="anywhere">
-          Worktree: <code>{effort.path}</code>
-          {effort.locked === undefined ? '' : effort.locked ? ' · locked' : ' · unlocked'}
-        </chakra.p>
-      )}
-      <chakra.p mt="3" color="#b8b8b8" fontSize="sm">
-        Updated{' '}
-        <time dateTime={effort.updatedAt} title={time.absolute}>
-          {time.relative} · {time.absolute}
-        </time>
-      </chakra.p>
-      <chakra.div display="flex" gap="4" flexWrap="wrap" mt="2">
-        {effort.links.map((link) => (
-          <chakra.a key={`${link.label}-${link.url}`} href={link.url} color="#8fcaff">
-            {link.label} ↗
-          </chakra.a>
-        ))}
-      </chakra.div>
-      {canWrite &&
-        (effort.type === 'issue' ||
-          effort.type === 'pull-request' ||
-          effort.type === 'branch' ||
-          effort.type === 'worktree' ||
-          (effort as Effort & { canStop?: boolean }).canStop) && (
-          <Actions effort={effort} onDone={onDone} canWriteCode={canWriteCode} />
-        )}
     </chakra.article>
   );
 }
@@ -513,7 +562,7 @@ export function EffortBoard() {
   const requestId = useRef(0);
   const [pinnedId, setPinnedId] = useState<string>();
   const [missingExpired, setMissingExpired] = useState(false);
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [snapshot, setSnapshot] = useState<EffortResponse | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [available, setAvailable] = useState(true);
@@ -537,13 +586,17 @@ export function EffortBoard() {
       const access = (await accessResponse.json()) as { authenticated: boolean };
       if (id !== requestId.current) return;
       setAvailable(access.authenticated);
-      if (!access.authenticated) return;
+      if (!access.authenticated) {
+        setSnapshot(null);
+        setError('');
+        return;
+      }
       const response = await fetch(
         `/api/efforts?older=${includeOlder ? '1' : '0'}${force ? '&refresh=1' : ''}`,
         { cache: 'no-store' },
       );
       if (!response.ok) throw new Error('Could not load efforts');
-      const result = (await response.json()) as Snapshot;
+      const result = (await response.json()) as EffortResponse;
       if (id === requestId.current) {
         setSnapshot(result);
         setError('');
@@ -578,38 +631,61 @@ export function EffortBoard() {
       currentRequest.current++;
     };
   }, [older, refresh, snapshot?.refreshing, watchingRun]);
-  const efforts = useMemo(
-    () =>
-      (snapshot?.efforts ?? [])
-        .filter(
-          (e) =>
-            (status === 'all' ||
-              (status === 'active'
-                ? ['pending', 'ongoing', 'blocked', 'in-review'].includes(e.status) ||
-                  (e.status === 'finished' && !e.closedAt)
-                : e.status === status)) &&
-            (type === 'all' || e.type === type) &&
-            (!staleOnly || e.stale) &&
-            (family === 'all' || e.family === family) &&
-            `${e.title} ${e.repository} ${e.family} ${e.note ?? ''} ${e.number ?? ''} #${e.number ?? ''}`
-              .toLowerCase()
-              .includes(query.toLowerCase()),
-        )
-        .sort((a, b) =>
-          sort === 'title'
-            ? a.title.localeCompare(b.title)
-            : sort === 'status'
-              ? a.status.localeCompare(b.status)
-              : Date.parse(b.updatedAt) - Date.parse(a.updatedAt),
-        ),
-    [snapshot, status, type, staleOnly, family, query, sort],
-  );
+  const folded = useMemo(() => foldEfforts(snapshot?.efforts ?? []), [snapshot]);
+  const efforts = useMemo(() => {
+    const search = query.trim().toLowerCase();
+    return folded
+      .filter(
+        (effort) =>
+          (status === 'all' ||
+            (status === 'active'
+              ? ['pending', 'ongoing', 'blocked', 'in-review'].includes(effort.status) ||
+                (effort.status === 'finished' && !effort.closedAt)
+              : effort.status === status)) &&
+          (type === 'all' || effort.members.some((member) => member.type === type)) &&
+          (!staleOnly || effort.stale) &&
+          (family === 'all' || effort.members.some((member) => member.family === family)) &&
+          (!search ||
+            effort.members.some((member) =>
+              [
+                member.title,
+                member.repository,
+                member.family,
+                member.note,
+                member.branch,
+                member.path,
+                member.surface,
+                member.model,
+                member.effort,
+                member.number == null ? undefined : `#${member.number}`,
+                ...member.links.map((link) => link.label),
+              ]
+                .join(' ')
+                .toLowerCase()
+                .includes(search),
+            )),
+      )
+      .sort((a, b) =>
+        sort === 'title'
+          ? a.title.localeCompare(b.title)
+          : sort === 'status'
+            ? a.status.localeCompare(b.status)
+            : (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0),
+      );
+  }, [folded, status, type, staleOnly, family, query, sort]);
   const families = useMemo(
-    () => (snapshot ? orderFamilies(snapshot, familyOrder) : []),
-    [snapshot, familyOrder],
+    () => (snapshot ? orderFamilies({ ...snapshot, efforts: folded }, familyOrder) : []),
+    [snapshot, folded, familyOrder],
   );
   const familyNames = new Map(families.map(({ id, name }) => [id, name]));
-  const effortsByFamily = new Map<string, Effort[]>();
+  const effortsByFamily = new Map<string, FoldedEffort[]>();
+  const onActionDone: OnActionDone = (runId) => {
+    if (runId) {
+      setPinnedId(runId);
+      setMissingExpired(false);
+    }
+    void refresh(older, true);
+  };
   if (view === 'panorama') {
     for (const effort of efforts) {
       const group = effortsByFamily.get(effort.family);
@@ -717,7 +793,7 @@ export function EffortBoard() {
                   fontWeight="light"
                   lineHeight="short"
                 >
-                  {snapshot.efforts.filter((e) => e.status === s).length}
+                  {folded.filter((e) => e.status === s).length}
                   <StatusGlyph status={s} size={24} />
                 </chakra.span>
                 <chakra.span display="flex" alignItems="center" gap="1.5" mt="1" fontSize="sm">
@@ -735,16 +811,10 @@ export function EffortBoard() {
               {pinnedRun ? (
                 <EffortCard
                   effort={pinnedRun}
+                  members={[pinnedRun]}
                   familyName={familyNames.get(pinnedRun.family) ?? pinnedRun.family}
-                  canWrite={snapshot.access?.canWrite === true}
-                  canWriteCode={snapshot.access?.canWriteCode === true}
-                  onDone={(runId) => {
-                    if (runId) {
-                      setPinnedId(runId);
-                      setMissingExpired(false);
-                    }
-                    void refresh(older, true);
-                  }}
+                  access={snapshot.access}
+                  onDone={onActionDone}
                 />
               ) : (
                 <chakra.p role="status">
@@ -893,7 +963,7 @@ export function EffortBoard() {
               onClick={() => setStaleOnly(!staleOnly)}
             >
               <StaleFlag />
-              Stale · {snapshot.efforts.filter((e) => e.stale).length}
+              Stale · {folded.filter((e) => e.stale).length}
             </chakra.button>
             <chakra.select
               css={control}
@@ -957,16 +1027,10 @@ export function EffortBoard() {
                         <EffortCard
                           key={e.id}
                           effort={e}
+                          members={e.members}
                           familyName={group.name}
-                          canWrite={snapshot.access?.canWrite === true}
-                          canWriteCode={snapshot.access?.canWriteCode === true}
-                          onDone={(runId) => {
-                            if (runId) {
-                              setPinnedId(runId);
-                              setMissingExpired(false);
-                            }
-                            void refresh(older, true);
-                          }}
+                          access={snapshot.access}
+                          onDone={onActionDone}
                         />
                       ))}
                     </chakra.div>
@@ -992,16 +1056,10 @@ export function EffortBoard() {
                 <EffortCard
                   key={e.id}
                   effort={e}
+                  members={e.members}
                   familyName={familyNames.get(e.family) ?? e.family}
-                  canWrite={snapshot.access?.canWrite === true}
-                  canWriteCode={snapshot.access?.canWriteCode === true}
-                  onDone={(runId) => {
-                    if (runId) {
-                      setPinnedId(runId);
-                      setMissingExpired(false);
-                    }
-                    void refresh(older, true);
-                  }}
+                  access={snapshot.access}
+                  onDone={onActionDone}
                 />
               ))}
             </chakra.div>

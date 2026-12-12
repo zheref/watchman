@@ -1,0 +1,1 @@
+See each pull request once on the efforts board, with its related issues, branches, worktrees, sessions and Hatsu records together. Open GitHub links from the tile, or use Finder and available session shortcuts on authenticated localhost.

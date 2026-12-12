@@ -6,6 +6,7 @@ import { withAuthenticatedEffortAccess } from '../../../../../scripts/lan/effort
 import { GET } from '@/app/api/efforts/route';
 import { GET as GET_ACCESS } from '@/app/api/efforts/access/route';
 import { POST } from '@/app/api/efforts/actions/route';
+import { POST as POST_LAUNCH } from '@/app/api/efforts/launch/route';
 import type { Effort } from '@/lib/efforts';
 import { executeAction, githubCommand, hatsuCommand } from './actions';
 import { buildPatch } from './code-write';
@@ -26,9 +27,18 @@ const {
   refreshEffort: vi.fn(async () => null as Effort | null),
   invalidateLocalEfforts: vi.fn(),
 }));
-const { mockUpdateWorktree, mockWriteCode } = vi.hoisted(() => ({
-  mockUpdateWorktree: vi.fn(),
-  mockWriteCode: vi.fn(),
+const { mockUpdateWorktree, mockWriteCode, mockLaunch, mockLaunchCapabilities } = vi.hoisted(
+  () => ({
+    mockUpdateWorktree: vi.fn(),
+    mockWriteCode: vi.fn(),
+    mockLaunch: vi.fn(),
+    mockLaunchCapabilities: vi.fn(),
+  }),
+);
+vi.mock('./launch', async (original) => ({
+  ...(await original<typeof import('./launch')>()),
+  launchEffort: mockLaunch,
+  launchCapabilities: mockLaunchCapabilities,
 }));
 vi.mock('./worktrees', async (original) => ({
   ...(await original<typeof import('./worktrees')>()),
@@ -135,6 +145,64 @@ describe('authenticated effort API', () => {
     expect((await local(post({ kind: 'close', effortId: effort.id }))).status).toBe(400);
     expect((await local(post({ ...base, kind: 'merge' }))).status).toBe(400);
     expect(resolveEffort).not.toHaveBeenCalled();
+  });
+
+  it('authorizes only confirmed direct-loopback shortcuts and bounds their bodies', async () => {
+    const effortId = 'session:grok:01234567-89ab-cdef-8901-23456789abcd';
+    const parameters = { action: 'resume', surface: 'grok', effortId, confirmed: true };
+    const request = (body: unknown, headers: Record<string, string> = {}) =>
+      new Request(origin + '/api/efforts/launch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: origin, ...headers },
+        body: JSON.stringify(body),
+      });
+    const local = (body: unknown, headers?: Record<string, string>) =>
+      withAuthenticatedEffortAccess(origin, () => POST_LAUNCH(request(body, headers)));
+    mockLaunch.mockClear();
+    expect((await POST_LAUNCH(request(parameters))).status).toBe(401);
+    expect(
+      (await withAuthenticatedEffortAccess(null, () => POST_LAUNCH(request(parameters)))).status,
+    ).toBe(403);
+    expect((await local(parameters, { Origin: 'http://different.example' })).status).toBe(403);
+    expect((await local(parameters, { 'Sec-Fetch-Site': 'same-site' })).status).toBe(403);
+    expect((await local({ ...parameters, confirmed: false })).status).toBe(400);
+    expect((await local({ ...parameters, path: '/untrusted' })).status).toBe(400);
+    expect((await local({ ...parameters, surface: 'claude' })).status).toBe(400);
+    expect((await local({ ...parameters, ignored: 'x'.repeat(1_024) })).status).toBe(413);
+    expect(mockLaunch).not.toHaveBeenCalled();
+
+    mockLaunch.mockResolvedValueOnce({ ok: true });
+    const response = await local(parameters);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(await response.json()).toEqual({ ok: true });
+    expect(mockLaunch).toHaveBeenCalledWith({ action: 'resume', surface: 'grok', effortId });
+  });
+
+  it('keeps session launch paths private even in the authenticated inventory', async () => {
+    const session = {
+      ...effort,
+      id: 'session:grok:01234567-89ab-cdef-8901-23456789abcd',
+      type: 'session',
+      path: '/private/session/checkout',
+    };
+    mockLaunchCapabilities.mockClear();
+    mockLaunchCapabilities.mockResolvedValueOnce({ resumeSessionIds: [session.id] });
+    getEffortSnapshot.mockImplementationOnce(async () => ({
+      efforts: [session],
+      families: [],
+      health: [],
+      fetchedAt: effort.updatedAt,
+      includeOlder: false,
+    }));
+    const response = await withAuthenticatedEffortAccess(origin, () => GET(new Request(origin)));
+    const payload = await response.json();
+    expect(payload).toMatchObject({ access: { resumeSessionIds: [session.id] } });
+    expect(payload.efforts.find((row: Effort) => row.id === session.id)).not.toHaveProperty('path');
+
+    mockLaunchCapabilities.mockClear();
+    const lan = await withAuthenticatedEffortAccess(null, () => GET(new Request(origin)));
+    expect((await lan.json()).access).not.toHaveProperty('resumeSessionIds');
+    expect(mockLaunchCapabilities).not.toHaveBeenCalled();
   });
 
   it('handles successful and failed loopback requests without surfacing internal errors', async () => {

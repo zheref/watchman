@@ -1,10 +1,10 @@
 import 'server-only';
 
-import { createHash } from 'node:crypto';
 import { lstat, mkdir, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, join } from 'node:path';
 import type { Effort } from '@/lib/efforts';
+import { managedWorktreeContainer } from '../efforts/managedWorktree';
 import { ControlError } from './access';
 import { runCommand, type ExecuteCommand } from './commands';
 
@@ -103,13 +103,7 @@ export async function worktreeDestination(slug: string, name: string): Promise<s
   await mkdir(root, { recursive: true });
   if ((await realpath(root)) !== root)
     throw new ControlError(409, 'The managed worktree root must be a direct directory.');
-  const key = createHash('sha256')
-    .update(slug.toLowerCase())
-    .update('\0')
-    .update(name)
-    .digest('hex')
-    .slice(0, 16);
-  const container = join(root, 'almighty-' + key);
+  const container = join(root, managedWorktreeContainer(slug, name));
   await mkdir(container, { mode: 0o700, recursive: true });
   const details = await lstat(container);
   if (!details.isDirectory() || (await realpath(container)) !== container) {

@@ -23,6 +23,13 @@ export type AlmightyAction =
       { workflow: 'apply-edits'; replacements: { path: string; content: string }[] }
     >;
 
+export type LaunchSurface = 'codex' | 'claude' | 'grok' | 'antigravity';
+
+export type EffortLaunch =
+  | { action: 'folder'; effortId: string; checkoutGeneration: string }
+  | { action: 'new'; effortId: string; surface: LaunchSurface; checkoutGeneration: string }
+  | { action: 'resume'; effortId: string; surface: LaunchSurface };
+
 export type AlmightyActionResult =
   | { ok: true; message: string; runId?: string; path?: string; locked?: boolean }
   | { error: string };
@@ -30,5 +37,12 @@ export type AlmightyActionResult =
 export type AlmightyEffort = Effort & { canStop?: boolean };
 export type EffortResponse = EffortSnapshot & {
   efforts: AlmightyEffort[];
-  access: { canWrite: boolean; canViewPrivate: boolean; canWriteCode?: boolean };
+  access: {
+    canWrite: boolean;
+    canViewPrivate: boolean;
+    canWriteCode?: boolean;
+    canOpenFolder?: boolean;
+    launchSurfaces?: LaunchSurface[];
+    resumeSessionIds?: string[];
+  };
 };

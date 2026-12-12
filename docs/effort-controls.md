@@ -24,6 +24,29 @@ The available model option sends the confirmed instruction and selected source c
 
 Almighty jobs are bounded to three concurrent jobs and 15 minutes per job. Recent Almighty job outcomes and Stop handles live in the service process. The independently observed GitHub, worktree and session inventory is reconstructed on refresh.
 
+## Effort shortcuts on macOS
+
+An authenticated localhost connection can open a registered checkout in Finder, start a new
+interactive session in that checkout, or resume an observed session by ID. Watchman resolves the
+checkout on the host, rechecks its Git registration and uses the installed harness through a
+confirmed shortcut. Finder and New verify the checkout identity shown in the dashboard. Refresh
+if the checkout was recreated or changed branches. The launch request contains an effort ID and, where applicable, a harness
+name. Watchman supplies no prompt or permission override.
+
+For Codex, a registered Codex or ChatGPT desktop app can open an observed conversation
+directly. Claude Code uses its Desktop handoff when Claude Desktop and a supported native CLI
+version (2.1.285 or later) are installed. This handoff requires a Claude subscription. CLI
+launches use Terminal, including the fallback for unavailable desktop handoffs. Terminal resume
+requires an exact recognized checkout. A Codex desktop link can still open the exact conversation
+when its checkout cannot be identified. Install the
+desired tools in `~/.local/bin` as `codex`, `claude`, `grok` or `agy`. The Mac needs a signed-in
+GUI session. macOS may require permission for Watchman to control Terminal under System Settings →
+Privacy & Security → Automation.
+
+[Claude Code Desktop handoff](https://code.claude.com/docs/en/desktop#coming-from-the-cli)
+· [Grok Build CLI](https://docs.grok.com/build/overview)
+· [Antigravity CLI session resume](https://antigravity.google/docs/cli/commands/resume/)
+
 ## Service configuration
 
 Use the stable checkout and owner-only `lan.env` described in the [Watchman LAN guide](../README.md#running-on-your-lan). The LaunchAgent PATH includes the configured Node installation's bin directory, the user's `~/.local/bin`, standard Homebrew bins and system bins. Reinstall the LaunchAgent from the updated serving checkout to apply the PATH template. GitHub actions require a signed-in GitHub CLI with access to the recorded repositories, and Hatsu reads require Nen on that PATH. Izanami uses a release-checksum-verified Nen 0.30.0 from the default Nen cache only for repositories explicitly declaring the legacy `nen.workflow/v0.1` schema. If the compatible binary is unavailable, the legacy job reports blocked.

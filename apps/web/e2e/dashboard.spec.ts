@@ -194,12 +194,16 @@ test('the served page carries the idle-aware self-refresh', async ({ page }) => 
   expect(html).toMatch(/\(window,1200000,120000\)/);
 });
 
-test('the focus ring on a tile title is visible inside the tile', async ({ page }) => {
+test('the focus ring on a tile title is visible inside the tile', async ({ page, browserName }) => {
   await page.goto('/');
   const link = page.getByRole('link', { name: 'Attention details' });
   await link.focus();
-  await page.keyboard.press('Shift+Tab');
-  await page.keyboard.press('Tab');
+  // WebKit on macOS uses Option-Tab to include links in keyboard focus navigation.
+  const tab = browserName === 'webkit' ? 'Alt+Tab' : 'Tab';
+  await page.keyboard.press(`Shift+${tab}`);
+  await expect(link).not.toBeFocused();
+  await page.keyboard.press(tab);
+  await expect(link).toBeFocused();
   const ring = await link.evaluate((a) => {
     const after = getComputedStyle(a, '::after');
     return { style: after.outlineStyle, width: after.outlineWidth, offset: after.outlineOffset };

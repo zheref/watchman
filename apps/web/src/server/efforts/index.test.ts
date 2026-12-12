@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { Effort } from '@/lib/efforts';
+import { foldEfforts } from '@/lib/foldEfforts';
 import { githubEfforts } from './github';
+import { managedWorktreeContainer } from './managedWorktree';
 import { combineEfforts, createEffortReader, staleHours } from './index';
 import { readConfig } from './registry';
 import type { EffortCommand } from './runtime';
@@ -135,6 +137,103 @@ describe('effort projection', () => {
     }
   });
 
+  it('keeps distinct Git head evidence while preserving a branch link across local and remote observations', () => {
+    const oid = 'bc'.repeat(20);
+    const branch = 'codex/feature';
+    const local = {
+      ...base,
+      id: `branch:${repo.slug}:${branch}`,
+      type: 'branch' as const,
+      branch,
+      gitHeadOid: oid,
+      status: 'ongoing' as const,
+      links: [],
+      updatedAt: at,
+    };
+    const move = {
+      ...local,
+      gitHeadOid: 'de'.repeat(20),
+      updatedAt: old,
+      links: [{ label: 'GitHub branch', url: `https://github.com/${repo.slug}/tree/${branch}` }],
+    };
+    const merge = {
+      ...base,
+      id: `pull-request:${repo.slug}:9`,
+      type: 'pull-request' as const,
+      branch,
+      status: 'delivered' as const,
+      headRepository: repo.slug,
+      githubHeadOid: move.gitHeadOid,
+      updatedAt: old,
+      closedAt: old,
+    };
+    const rows = combineEfforts([merge], [local, move], config, new Date(at), undefined, false);
+    expect(rows.find(({ type }) => type === 'branch')).toMatchObject({
+      branch,
+      branchPullRequestIds: [],
+      links: move.links,
+      status: 'ongoing',
+    });
+    expect(JSON.stringify(rows)).not.toContain(oid);
+    expect(JSON.stringify(rows)).not.toContain(move.gitHeadOid);
+  });
+
+  it('folds only managed detached trees with an unambiguous same-repo PR at the exact tip', () => {
+    const oid = 'ab'.repeat(20);
+    const branch = 'codex/Feature';
+    const pr = {
+      ...base,
+      id: `pull-request:${repo.slug}:12`,
+      type: 'pull-request' as const,
+      number: 12,
+      branch,
+      status: 'in-review' as const,
+      updatedAt: at,
+      headRepository: repo.slug,
+      githubHeadOid: oid,
+    };
+    const detached = {
+      ...base,
+      id: `worktree:${repo.slug}:detached`,
+      type: 'worktree' as const,
+      branch: undefined,
+      path: '/private/tree',
+      gitHeadOid: oid,
+      managedContainer: managedWorktreeContainer(repo.slug, `${branch}@${oid}`),
+      checkoutGeneration: 'worktree-generation',
+    };
+    const lan = combineEfforts([pr], [detached], config, new Date(at), undefined, false);
+    const loopback = combineEfforts([pr], [detached], config, new Date(at), undefined, true);
+    expect(foldEfforts(lan).map(({ members }) => members.map(({ id }) => id))).toEqual([
+      [pr.id, detached.id],
+    ]);
+    expect(lan.find(({ id }) => id === detached.id)).toMatchObject({
+      status: 'in-review',
+      branchPullRequestIds: [pr.id],
+    });
+    expect(JSON.stringify(lan)).not.toMatch(
+      /private\/tree|worktree-generation|managedContainer|gitHeadOid/,
+    );
+    expect(loopback.find(({ id }) => id === detached.id)).toMatchObject({
+      checkoutGeneration: detached.checkoutGeneration,
+      path: detached.path,
+    });
+
+    const ambiguous = { ...pr, id: `pull-request:${repo.slug}:13`, number: 13 };
+    const differentTip = { ...detached, gitHeadOid: 'cd'.repeat(20) };
+    const unmanaged = { ...detached, managedContainer: undefined };
+    for (const [pulls, tree] of [
+      [[pr, ambiguous], detached],
+      [[pr], differentTip],
+      [[pr], unmanaged],
+      [[{ ...pr, headRepository: 'fork/watchman' }], detached],
+      [[{ ...pr, branch: branch.toLowerCase() }], detached],
+    ] as const) {
+      const rows = combineEfforts([...pulls], [tree], config, new Date(at), undefined, false);
+      expect(foldEfforts(rows).find(({ id }) => id === tree.id)?.members).toHaveLength(1);
+    }
+  });
+
   it('applies per-family/type thresholds and never exposes secret-like raw refs', () => {
     const thresholds = readConfig({
       WATCHMAN_EFFORT_OVERRIDES: JSON.stringify({
@@ -222,9 +321,11 @@ describe('effort reader cache', () => {
       const [first, second] = await Promise.all([reader.snapshot(), reader.snapshot()]);
       expect(first).toEqual(second);
       expect(first.efforts).toMatchObject([{ status: 'pending', stale: true }]);
-      expect(first.health.find(({ source }) => source === 'Codex and Claude Code')?.status).toBe(
-        'disabled',
-      );
+      expect(
+        first.health.find(
+          ({ source }) => source === 'Codex, Claude Code, Grok Build, and Antigravity CLI',
+        )?.status,
+      ).toBe('disabled');
       expect(run.mock.calls.filter(([, args]) => args.at(-1)?.includes('viewer')).length).toBe(1);
       expect(await reader.resolveRepository(repo.slug)).toMatchObject({
         path: checkout,

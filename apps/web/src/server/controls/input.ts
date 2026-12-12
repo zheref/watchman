@@ -141,14 +141,14 @@ export function parseAction(value: unknown): AlmightyAction {
   }
 }
 
-export async function readAction(request: Request): Promise<AlmightyAction> {
+export async function readActionBody(request: Request, limit = BODY_LIMIT): Promise<unknown> {
   if (
     request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !==
     'application/json'
   ) {
     throw new ControlError(415, 'Send actions as JSON.');
   }
-  if (Number(request.headers.get('content-length')) > BODY_LIMIT) {
+  if (Number(request.headers.get('content-length')) > limit) {
     throw new ControlError(413, 'Action payload is too large.');
   }
   const reader = request.body?.getReader();
@@ -159,7 +159,7 @@ export async function readAction(request: Request): Promise<AlmightyAction> {
     const { value, done } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > BODY_LIMIT) {
+    if (size > limit) {
       await reader.cancel();
       throw new ControlError(413, 'Action payload is too large.');
     }
@@ -171,5 +171,9 @@ export async function readAction(request: Request): Promise<AlmightyAction> {
   } catch {
     return bodyError('Invalid JSON.');
   }
-  return parseAction(parsed);
+  return parsed;
+}
+
+export async function readAction(request: Request): Promise<AlmightyAction> {
+  return parseAction(await readActionBody(request));
 }

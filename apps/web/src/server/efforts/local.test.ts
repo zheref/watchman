@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -12,6 +12,7 @@ import {
   validCheckout,
 } from './local';
 import type { EffortCommand } from './runtime';
+import { managedWorktreeContainer } from './managedWorktree';
 
 const at = '2026-12-09T13:00:00.000Z';
 const old = '2026-12-08T13:00:00.000Z';
@@ -72,6 +73,39 @@ describe('local Git evidence', () => {
     expect((await localGit([repo], run)).failures).toBe(1);
     expect(await validCheckout('/missing-checkout')).toBe(false);
   });
+  it('recognizes only direct registered linked checkouts under the managed root', async () => {
+    const home = await realpath(await mkdtemp(join(tmpdir(), 'efforts-managed-tree-')));
+    try {
+      const key = managedWorktreeContainer(repo.slug, 'codex/feature@abc123');
+      const root = join(home, '.codex', 'worktrees');
+      const managed = join(root, key, 'watchman');
+      const outside = join(home, 'ordinary', key, 'watchman');
+      const symlinked = join(root, 'almighty-0000000000000000', 'watchman');
+      for (const path of [managed, outside]) {
+        await mkdir(path, { recursive: true });
+        await writeFile(join(path, '.git'), 'gitdir: registered');
+      }
+      await mkdir(join(root, 'almighty-0000000000000000'), { recursive: true });
+      await symlink(outside, symlinked);
+      const run = vi.fn<EffortCommand>((_tool, args) =>
+        Promise.resolve(
+          args[0] === 'worktree'
+            ? wt(repo.path, 'main') + wt(managed) + wt(outside) + wt(symlinked)
+            : args[0] === 'show'
+              ? at
+              : '',
+        ),
+      );
+      const { efforts } = await localGit([repo], run, home);
+      expect(efforts.map(({ managedContainer }) => managedContainer)).toEqual([
+        key,
+        undefined,
+        undefined,
+      ]);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('local Hatsu evidence', () => {
@@ -122,6 +156,37 @@ describe('local Hatsu evidence', () => {
       }),
     ).toMatchObject({ status: 'ongoing' });
     expect(manifestEffort(repo, { ...base, repo: 'example/other' })).toBeNull();
+  });
+
+  it('uses declared product codes and explicit PR assignments from current Nen run records', () => {
+    const codes = { WM: repo.slug, OT: 'example/other' };
+    const run = {
+      id: 'sample-run',
+      repo: repo.slug,
+      startedAt: old,
+      contract: 'nen.run/v1',
+      claims: [
+        { issue: 'WM#1', branch: 'codex/feature', at },
+        { issue: 'UNKNOWN#3', branch: 'codex/unrelated', at },
+      ],
+      prs: [{ issue: 'OT#2', pr: 8, branch: 'codex/other', recordedAt: at }],
+    };
+    expect(manifestEffort(repo, run, codes)).toMatchObject({
+      updatedAt: at,
+      assignments: [
+        { issueId: 'issue:example/watchman:1', branch: 'codex/feature', at },
+        {
+          issueId: 'issue:example/other:2',
+          pullRequestId: 'pull-request:example/watchman:8',
+          branch: 'codex/other',
+          at,
+        },
+      ],
+    });
+    expect(phaseEffort(repo, { ...phase, effort: 'WM#1' }, {}, codes)).toMatchObject({
+      branch: undefined,
+      assignments: [{ issueId: 'issue:example/watchman:1', at }],
+    });
   });
 
   it('loads safe Nen notes and manifests and reports unreadable ledgers', async () => {
