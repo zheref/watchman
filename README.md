@@ -22,7 +22,7 @@ are read-only. See [effort sources](docs/effort-sources.md) and
 | ------- | ------------------------------------------------------------------------------- |
 | v0      | a Claude artifact rendering the four tiles from a local snapshot                |
 | v1      | the Next.js web app in `apps/web`                                               |
-| v1      | a read-only MCP server in `packages/mcp`, so agents can read the same views     |
+| v1      | a read-only MCP server in `packages/mcp` that exposes saved snapshot sections   |
 | v1      | an Expo app in `apps/mobile` that shows the Attention tile from `packages/core` |
 
 The workspace, tooling and CI are in place, along with the Metro theme, the shared domain model,
@@ -249,8 +249,9 @@ Start and the four drill-downs use the same folded live effort collection as the
   Layout changes are saved in this browser.
 - **Efforts (`/efforts`).** The command center has status filters, project families,
   tile/list/panorama views, and older history. Effort links on dashboard views open the
-  specific folded effort here. Authenticated localhost sessions can use the confirmed controls
-  described in the [effort controls guide](docs/effort-controls.md).
+  specific folded effort here. Authenticated localhost sessions can use confirmed controls.
+  See the [Efforts behavior spec](docs/Features/Efforts.md) and
+  [effort controls guide](docs/effort-controls.md).
 - **Attention and Flow.** `/attention` shows active blocked, stale, in-review and finished-but-open
   efforts, with blocked work first. `/flow` shows deliveries in the last seven days and active
   efforts by project. Both views link to the underlying effort.
@@ -263,7 +264,8 @@ Start and the four drill-downs use the same folded live effort collection as the
   partial or unavailable data.
 - **Recorded data.** At request time the server reads the newest usable
   `snapshot-<ISO>.json` in `WATCHMAN_SNAPSHOT_DIR` for cost, quota and quality measurements.
-  If a directory is configured and no snapshot is usable, the measurements show “No data”.
+  The reader falls back to `snapshot.json` when no timestamped candidate is usable. If a
+  directory is configured and no snapshot is usable, the measurements show “No data”.
   The standalone demo uses the labelled synthetic sample when the variable is unset.
 
 - **Nothing reaches a browser that names the data's location.** `npm run build` ends with
@@ -397,7 +399,7 @@ expire, then open a fresh private window. Use the current
 
 ## The MCP server
 
-`packages/mcp` lets agents read the dashboard's four views through the
+`packages/mcp` lets agents read the four saved snapshot sections through the
 [Model Context Protocol](https://modelcontextprotocol.io), built on the official TypeScript SDK
 (v2: `@modelcontextprotocol/server`). It has exactly four tools, `get_attention`, `get_flow`,
 `get_spend` and `get_metrics`, all annotated read-only, and no resources, prompts or write tools; a
@@ -406,10 +408,12 @@ time bound (`since` as ISO 8601 and/or `window` such as `7d`), validated, and an
 whose top level carries `source` and `as_of`. A section nobody reported is an explicit `no_data`
 record with its reason, and a typed-in figure carries `"manual": true`.
 
-It reads what the web app reads, through the same `packages/core` reader: the newest usable
-`snapshot-<ISO>.json` in `WATCHMAN_SNAPSHOT_DIR`, or, with the variable unset, the committed
-synthetic fixture, and then every response says `"synthetic": true`. It makes no network call and
-holds no token. It speaks stdio only: there is no HTTP transport, and the entry refuses to start on
+The MCP server uses the `packages/core` snapshot reader, which also supplies recorded measurements
+to the web app. It reads the newest usable `snapshot-<ISO>.json` in `WATCHMAN_SNAPSHOT_DIR`
+and falls back to `snapshot.json` when no timestamped candidate is usable. With the variable unset,
+it reads the committed synthetic fixture and every response says `"synthetic": true`.
+Authenticated web Attention and Flow use the live effort collection. The MCP server makes no
+network call and holds no token. It speaks stdio only: there is no HTTP transport, and the entry refuses to start on
 any other `WATCHMAN_MCP_TRANSPORT`.
 
 ```bash
