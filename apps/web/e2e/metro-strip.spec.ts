@@ -49,11 +49,17 @@ async function noOverflow(page: Page) {
     await page.evaluate(() => document.documentElement.clientWidth),
   );
 }
-async function end(area: Locator) {
-  await area.evaluate((node) => {
-    node.scrollLeft = node.scrollWidth;
-  });
-  await expect.poll(() => area.evaluate((node) => node.scrollLeft)).toBeGreaterThan(0);
+async function wheelTo(area: Locator, page: Page, direction: 1 | -1) {
+  await area.hover();
+  await page.mouse.wheel(direction * 100000, 0);
+  await expect
+    .poll(() =>
+      area.evaluate((node, direction) => {
+        const max = node.scrollWidth - node.clientWidth;
+        return Math.abs(node.scrollLeft - (direction === 1 ? max : 0));
+      }, direction),
+    )
+    .toBeLessThanOrEqual(1);
 }
 async function checkEdges(page: Page, area: Locator, items: Locator) {
   const width = page.viewportSize()!.width;
@@ -63,38 +69,20 @@ async function checkEdges(page: Page, area: Locator, items: Locator) {
   expect((await bounds(area)).left).toBeCloseTo(0, 0);
   expect((await bounds(area)).right).toBeCloseTo(width, 0);
   await expect.poll(async () => (await bounds(items.first())).left).toBeCloseTo(inset, 0);
-  await end(area);
+  const gaps = await items.evaluateAll((nodes) => {
+    const gap = parseFloat(getComputedStyle(nodes[0]!.parentElement!).columnGap);
+    return nodes
+      .slice(1)
+      .map((node, index) =>
+        Math.abs(
+          node.getBoundingClientRect().left - nodes[index]!.getBoundingClientRect().right - gap,
+        ),
+      );
+  });
+  expect(Math.max(...gaps)).toBeLessThan(1);
+  await wheelTo(area, page, 1);
   await expect.poll(async () => (await bounds(items.last())).right).toBeCloseTo(width - inset, 0);
-  const maximum = await area.evaluate((node) => node.scrollLeft);
-  await area.evaluate((node) => {
-    node.scrollLeft += 10000;
-  });
-  expect(await area.evaluate((node) => node.scrollLeft)).toBe(maximum);
-  // The exact midpoint may put either inset in a gap; probe nearby offsets.
-  const crosses = await area.evaluate(
-    (node, { inset, width }) => {
-      const max = node.scrollWidth - node.clientWidth;
-      for (let offset = 0; offset <= 100; offset += 2)
-        for (const sign of [1, -1]) {
-          node.scrollLeft = Math.max(1, Math.min(max - 1, max / 2 + sign * offset));
-          const rects = Array.from(node.querySelectorAll('[data-scroll-item]'), (item) =>
-            item.getBoundingClientRect(),
-          );
-          if (
-            rects.some((r) => r.left < inset && r.right > inset) &&
-            rects.some((r) => r.left < width - inset && r.right > width - inset)
-          )
-            return true;
-        }
-      return false;
-    },
-    { inset, width },
-  );
-  expect(crosses).toBe(true);
-  await area.evaluate((node) => {
-    node.scrollLeft = -10000;
-  });
-  expect(await area.evaluate((node) => node.scrollLeft)).toBe(0);
+  await wheelTo(area, page, -1);
   await noOverflow(page);
 }
 
@@ -102,6 +90,10 @@ for (const width of [375, 1440, 2400]) {
   test(`family strip and panorama have finite aligned ends at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await showProjects(page);
+    for (const label of ['Project families', 'Efforts grouped by family']) {
+      await expect(page.getByRole('button', { name: `Scroll ${label} left` })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: `Scroll ${label} right` })).toHaveCount(0);
+    }
     const strip = page.getByRole('region', { name: 'Project families' });
     const tiles = strip.locator('[data-scroll-item]');
     await expect(tiles).toHaveCount(names.length);
@@ -116,29 +108,14 @@ for (const width of [375, 1440, 2400]) {
   });
 }
 
-test('pivot navigation remains bounded for wheel, keyboard and controls', async ({ page }) => {
+test('pivot navigation uses native scrolling without arrow buttons', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto('/');
   const nav = page.getByRole('navigation', { name: 'Dashboard views' });
-  const area = nav.getByRole('group', { name: 'Dashboard views scroll area' });
-  const links = nav.getByRole('link');
-  await expect(links).toHaveCount(6);
+  const area = nav.locator('[data-scroll-viewport]');
+  await expect(nav.getByRole('link')).toHaveCount(6);
+  await expect(nav.getByRole('button')).toHaveCount(0);
   await checkEdges(page, area, nav.locator('[data-scroll-item]'));
-  await area.focus();
-  await area.press('ArrowLeft');
-  expect(await area.evaluate((node) => node.scrollLeft)).toBe(0);
-  await area.press('ArrowRight');
-  await expect.poll(() => area.evaluate((node) => node.scrollLeft)).toBeGreaterThan(0);
-  await end(area);
-  const max = await area.evaluate((node) => node.scrollLeft);
-  await area.press('ArrowRight');
-  expect(await area.evaluate((node) => node.scrollLeft)).toBe(max);
-  await area.hover();
-  await page.mouse.wheel(1000, 0);
-  await expect.poll(() => area.evaluate((node) => node.scrollLeft)).toBe(max);
-  await nav.getByRole('button', { name: 'Scroll Dashboard views left' }).click();
-  await expect.poll(() => area.evaluate((node) => node.scrollLeft)).toBeLessThan(max);
-  await expect(links).toHaveCount(6);
 });
 
 test('family ordering resets strips while effort sorting and a focused draft survive scrolling', async ({
@@ -151,13 +128,11 @@ test('family ordering resets strips while effort sorting and a focused draft sur
   const panorama = page.getByRole('region', {
     name: 'Efforts grouped by family',
   });
-  await Promise.all(
-    [strip, panorama].map((area) =>
-      area.evaluate((node) => {
-        node.scrollLeft = 155;
-      }),
-    ),
-  );
+  for (const area of [strip, panorama]) {
+    await area.hover();
+    await page.mouse.wheel(155, 0);
+    await expect.poll(() => area.evaluate((node) => node.scrollLeft)).toBeGreaterThan(0);
+  }
   const offsets = await Promise.all(
     [strip, panorama].map((area) => area.evaluate((node) => node.scrollLeft)),
   );
@@ -170,7 +145,7 @@ test('family ordering resets strips while effort sorting and a focused draft sur
   await panorama.getByText('Actions', { exact: true }).first().click();
   const draft = panorama.getByRole('textbox', { name: 'body' });
   await draft.fill('Keep this draft while I scroll');
-  await end(panorama);
+  await wheelTo(panorama, page, 1);
   await expect(draft).toHaveValue('Keep this draft while I scroll');
   await expect(draft).toBeFocused();
   await expect(draft).toHaveCount(1);
@@ -212,40 +187,18 @@ test('a touch swipe moves the panorama without repeating items', async ({
   await session.detach();
 });
 
-test('project and panorama controls and native input stop at both ends', async ({ page }) => {
+test('project and panorama strips have no arrow buttons and stop at both ends', async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 375, height: 900 });
   await showProjects(page);
   await page.getByRole('button', { name: 'Family panorama' }).click();
   for (const label of ['Project families', 'Efforts grouped by family']) {
     const area = page.getByRole('region', { name: label });
-    const left = page.getByRole('button', { name: `Scroll ${label} left` });
-    const right = page.getByRole('button', { name: `Scroll ${label} right` });
-    await area.evaluate((node) => {
-      node.scrollLeft = 0;
-    });
-    await expect(left).toBeDisabled();
-    await right.click();
-    await expect.poll(() => area.evaluate((node) => node.scrollLeft)).toBeGreaterThan(0);
-    await end(area);
-    await expect(right).toBeDisabled();
-    const max = await area.evaluate((node) => node.scrollLeft);
-    await area.focus();
-    await area.press('ArrowRight');
-    expect(await area.evaluate((node) => node.scrollLeft)).toBe(max);
-    await area.hover();
-    await page.mouse.wheel(1000, 0);
-    await expect.poll(() => area.evaluate((node) => node.scrollLeft)).toBe(max);
-    await left.click();
-    await expect.poll(() => area.evaluate((node) => node.scrollLeft)).toBeLessThan(max);
-    await area.evaluate((node) => {
-      node.scrollLeft = 0;
-    });
-    await area.focus();
-    await area.press('ArrowLeft');
-    expect(await area.evaluate((node) => node.scrollLeft)).toBe(0);
-    await area.hover();
-    await page.mouse.wheel(-1000, 0);
-    await expect.poll(() => area.evaluate((node) => node.scrollLeft)).toBe(0);
+    await expect(page.getByRole('button', { name: `Scroll ${label} left` })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: `Scroll ${label} right` })).toHaveCount(0);
+    await wheelTo(area, page, 1);
+    await wheelTo(area, page, -1);
   }
 });
 
@@ -268,23 +221,35 @@ test('all pivot links fit and align on an ultrawide screen', async ({ page }) =>
   await noOverflow(page);
 });
 
-test('keyboard arrow controls retain focus at each finite end', async ({ page }) => {
+test('scroll areas do not intercept native navigation keys', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 900 });
   await showProjects(page);
   await page.getByRole('button', { name: 'Family panorama' }).click();
-  for (const label of ['Dashboard views', 'Project families', 'Efforts grouped by family']) {
-    const right = page.getByRole('button', { name: `Scroll ${label} right` });
-    const left = page.getByRole('button', { name: `Scroll ${label} left` });
-    await right.focus();
-    for (let n = 0; n < 100 && (await right.getAttribute('aria-disabled')) !== 'true'; n++)
-      await right.press('Enter');
-    await expect(right).toHaveAttribute('aria-disabled', 'true');
-    await expect(right).toBeFocused();
-    await left.focus();
-    for (let n = 0; n < 100 && (await left.getAttribute('aria-disabled')) !== 'true'; n++)
-      await left.press('Enter');
-    await expect(left).toHaveAttribute('aria-disabled', 'true');
-    await expect(left).toBeFocused();
+  const areas = [
+    page.getByRole('navigation', { name: 'Dashboard views' }).locator('[data-scroll-viewport]'),
+    page.getByRole('region', { name: 'Project families' }),
+    page.getByRole('region', { name: 'Efforts grouped by family' }),
+  ];
+  for (const area of areas) {
+    await area.focus();
+    await expect(area).toBeFocused();
+    for (const key of ['ArrowRight', 'ArrowLeft', 'Home', 'End']) {
+      await area.evaluate((node) => {
+        node.addEventListener(
+          'keydown',
+          (event) => {
+            setTimeout(
+              () => node.setAttribute('data-key-prevented', String(event.defaultPrevented)),
+              0,
+            );
+          },
+          { once: true },
+        );
+      });
+      await page.keyboard.press(key);
+      await expect(area).toHaveAttribute('data-key-prevented', 'false');
+      await area.evaluate((node) => node.removeAttribute('data-key-prevented'));
+    }
   }
 });
 
@@ -296,10 +261,9 @@ test('native wheel moves project and panorama strips in both directions away fro
   await page.getByRole('button', { name: 'Family panorama' }).click();
   for (const label of ['Project families', 'Efforts grouped by family']) {
     const area = page.getByRole('region', { name: label });
-    await area.evaluate((node) => {
-      node.scrollLeft = (node.scrollWidth - node.clientWidth) / 2;
-    });
     await area.hover();
+    await page.mouse.wheel(300, 0);
+    await expect.poll(() => area.evaluate((node) => node.scrollLeft)).toBeGreaterThan(0);
     const start = await area.evaluate((node) => node.scrollLeft);
     await page.mouse.wheel(80, 0);
     await expect.poll(() => area.evaluate((node) => node.scrollLeft)).toBeGreaterThan(start);
@@ -313,12 +277,9 @@ test('focusing an offscreen pivot link reveals it', async ({ page, browserName }
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto('/');
   const nav = page.getByRole('navigation', { name: 'Dashboard views' });
-  const area = nav.getByRole('group', { name: 'Dashboard views scroll area' });
+  const area = nav.locator('[data-scroll-viewport]');
   const links = nav.getByRole('link');
   await expect(links).toHaveCount(6);
-  await area.evaluate((node) => {
-    node.scrollLeft = 0;
-  });
   expect((await bounds(links.last())).right).toBeGreaterThan(375);
   await links.first().focus();
   if (browserName === 'webkit') {

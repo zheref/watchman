@@ -913,12 +913,7 @@ export function EffortBoard({ effortId }: { effortId?: string } = {}) {
               </chakra.p>
             )}
             {view === 'panorama' ? (
-              <HorizontalStrip
-                label="Efforts grouped by family"
-                gap="3"
-                resetKey={familyOrder}
-                controlsBefore
-              >
+              <HorizontalStrip label="Efforts grouped by family" gap="3" resetKey={familyOrder}>
                 {families.flatMap((group) => {
                   const groupEfforts = effortsByFamily.get(group.id);
                   if (!groupEfforts) return [];
