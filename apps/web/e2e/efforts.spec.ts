@@ -2,9 +2,19 @@ import { expect, test, type Locator } from '@playwright/test';
 
 async function expectShortcutTarget(target: Locator) {
   await expect(target).toHaveCSS('cursor', 'default');
-  const bounds = await target.boundingBox();
-  expect(bounds!.width).toBeGreaterThanOrEqual(44);
-  expect(bounds!.height).toBeGreaterThanOrEqual(44);
+  const layout = await target.evaluate((node: HTMLElement) => ({
+    width: node.offsetWidth,
+    height: node.offsetHeight,
+  }));
+  expect(layout.width).toBeGreaterThanOrEqual(44);
+  expect(layout.height).toBeGreaterThanOrEqual(44);
+  // Allow WebKit's subpixel projection while waiting for menu animations to settle.
+  await expect
+    .poll(async () => (await target.boundingBox())?.width ?? 0)
+    .toBeGreaterThanOrEqual(43.99);
+  await expect
+    .poll(async () => (await target.boundingBox())?.height ?? 0)
+    .toBeGreaterThanOrEqual(43.99);
 }
 
 const snapshot = {
