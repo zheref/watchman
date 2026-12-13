@@ -20,17 +20,35 @@ async function showProjects(page: Page) {
         access: { canWrite: true, canViewPrivate: true },
         health: [],
         families,
-        efforts: families.map((family, index) => ({
-          id: `issue-${index}`,
-          family: family.id,
-          repository: family.repositories[0],
-          title: `Work for ${family.name}`,
-          type: 'issue',
-          status: 'ongoing',
-          updatedAt: new Date(Date.UTC(2026, 11, 10, 11, 59 - index)).toISOString(),
-          stale: false,
-          links: [],
-        })),
+        efforts: families.flatMap((family, index) => [
+          {
+            id: `issue-${index}`,
+            family: family.id,
+            repository: family.repositories[0],
+            title: `Work for ${family.name}`,
+            type: 'issue',
+            status: 'ongoing',
+            updatedAt: new Date(Date.UTC(2026, 11, 10, 11, 59 - index)).toISOString(),
+            stale: false,
+            links: [],
+          },
+          ...(index === 0
+            ? []
+            : [
+                {
+                  id: `branch-${index}`,
+                  family: family.id,
+                  repository: family.repositories[0],
+                  title: `Unpublished branch ${index}`,
+                  type: 'branch',
+                  branch: `private/local-${index}`,
+                  status: 'ongoing',
+                  updatedAt: new Date(Date.UTC(2026, 11, 10, 11, 59 - index)).toISOString(),
+                  stale: false,
+                  links: [],
+                },
+              ]),
+        ]),
       },
     }),
   );
@@ -80,8 +98,10 @@ async function checkEdges(page: Page, area: Locator, items: Locator) {
       );
   });
   expect(Math.max(...gaps)).toBeLessThan(1);
+  await noOverflow(page);
   await wheelTo(area, page, 1);
   await expect.poll(async () => (await bounds(items.last())).right).toBeCloseTo(width - inset, 0);
+  await noOverflow(page);
   await wheelTo(area, page, -1);
   await noOverflow(page);
 }
@@ -104,6 +124,7 @@ for (const width of [375, 1440, 2400]) {
     });
     const panels = panorama.locator('[data-scroll-item]');
     await expect(panels).toHaveCount(names.length);
+    await expect(panorama.getByText('Branch private/local-19 in example/repo-19')).toHaveCount(1);
     await checkEdges(page, panorama, panels);
   });
 }

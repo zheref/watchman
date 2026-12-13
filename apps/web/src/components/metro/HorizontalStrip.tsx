@@ -63,6 +63,8 @@ export function HorizontalStrip({
           navigation && overflowing ? `${label} scroll area` : navigation ? undefined : label
         }
         tabIndex={overflowing ? 0 : undefined}
+        // Keep absolutely positioned, visually hidden labels inside the scroll area.
+        position="relative"
         overflowX="auto"
         overscrollBehaviorX="none"
         overflowAnchor="none"
