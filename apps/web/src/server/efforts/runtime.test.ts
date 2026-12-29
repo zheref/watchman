@@ -1,6 +1,7 @@
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdtempSync,
   realpathSync,
   rmSync,
@@ -12,6 +13,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   assertReadOnlyCommand,
+  boundedText,
   childEnvironment,
   effortLevel,
   isFullObjectId,
@@ -238,5 +240,28 @@ describe('structured metadata allowlists', () => {
     expect(surfaceName('claude-code')).toBe('claude-code');
     expect(surfaceName(SECRET)).toBeUndefined();
     expect(surfaceName(`codex ${SECRET}`)).toBeUndefined();
+  });
+});
+
+describe('bounded reads with a post-open identity check', () => {
+  it('reads only when the opened descriptor is the file the caller re-vetted after opening', async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'watchman-identity-')));
+    try {
+      const log = join(dir, 'session.jsonl');
+      const other = join(dir, 'elsewhere.jsonl');
+      writeFileSync(log, '{"ok":true}\n');
+      writeFileSync(other, '{"other":true}\n');
+      const same = async () => lstatSync(log);
+      // A swapped directory makes the re-vetted path resolve to a different inode…
+      const swapped = async () => lstatSync(other);
+      // …or fail the caller's directory check outright.
+      const refused = async () => undefined;
+      expect(await boundedText(log, 1024, true, same)).toBe('{"ok":true}\n');
+      expect(await boundedText(log, 1024, true, swapped)).toBe('');
+      expect(await boundedText(log, 1024, true, refused)).toBe('');
+      expect(await boundedText(log, 1024, true)).toBe('{"ok":true}\n');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

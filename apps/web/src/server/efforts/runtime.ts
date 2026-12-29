@@ -305,12 +305,31 @@ export async function directory(path: string) {
   }
 }
 
-/** Read whole short files, or only both edges of append-only JSONL logs. */
-export async function boundedText(path: string, limit: number, edges = false): Promise<string> {
+/** The vetted identity of a path, or undefined when it no longer passes the caller's checks. */
+export type FileIdentity = () => Promise<{ dev: number; ino: number } | undefined>;
+
+/**
+ * Read whole short files, or only both edges of append-only JSONL logs.
+ *
+ * `O_NOFOLLOW` guards only the last path component. When `identity` is given it is evaluated
+ * after the open, and the opened descriptor must be that very file: a parent directory swapped
+ * for a symlink between the caller's checks and the open yields a different (dev, ino) or fails
+ * the re-check, and nothing is read.
+ */
+export async function boundedText(
+  path: string,
+  limit: number,
+  edges = false,
+  identity?: FileIdentity,
+): Promise<string> {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    const { size, mode } = await file.stat();
+    const { size, mode, dev, ino } = await file.stat();
     if ((mode & constants.S_IFMT) !== constants.S_IFREG) return '';
+    if (identity) {
+      const expected = await identity();
+      if (!expected || expected.dev !== dev || expected.ino !== ino) return '';
+    }
     if (size > limit && !edges) return '';
     if (size <= limit) {
       const text = Buffer.alloc(size);

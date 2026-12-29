@@ -434,7 +434,9 @@ export async function privateSessions(
   const sessions = await inBatches(files, 8, async (file) => {
     try {
       if (!(await directFile(file.path))) return null;
-      return parseSession(file, await boundedText(file.path, MAX_BYTES, true), context);
+      // Re-vetted after the open, so a directory swapped in between is never read through.
+      const log = await boundedText(file.path, MAX_BYTES, true, () => directFile(file.path));
+      return parseSession(file, log, context);
     } catch {
       failures += 1;
       return null;
