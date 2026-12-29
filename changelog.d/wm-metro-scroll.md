@@ -1,1 +1,1 @@
-- **Almighty navigation**: scroll dashboard tabs, project families, and the family panorama from edge to edge with native horizontal scrolling.
+- **Almighty navigation**: scroll the Efforts tab's view links, project families, and the family panorama from edge to edge with native horizontal scrolling. The snapshot dashboard pages keep their wrapping view links, so the current view is always visible on load.
