@@ -1,0 +1,1 @@
+- **Almighty hover** — render tile and control highlights consistently in Safari, give regular links a highlight and underline on hover, and brighten only the text of navigation tabs.

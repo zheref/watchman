@@ -1,0 +1,1 @@
+- Added authenticated HTTPS for the read-only LAN dashboard. The LAN HTTP entry redirects to HTTPS, and session excerpts require a direct authenticated loopback connection.

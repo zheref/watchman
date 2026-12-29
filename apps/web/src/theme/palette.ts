@@ -27,6 +27,15 @@ export const ACCENTS = {
 export type Accent = keyof typeof ACCENTS;
 export const ACCENT_NAMES = Object.keys(ACCENTS) as Accent[];
 
+export const HOVER_OPACITY = 0.07;
+
+/** These tile accents have less room to brighten while retaining AA contrast with white text. */
+export const TILE_HOVER_OPACITY: Partial<Record<Accent, number>> = {
+  teal: 0.01,
+  amber: 0.01,
+  orange: 0.03,
+};
+
 /** The dark Modern UI canvas and its text. */
 export const NEUTRALS = {
   canvas: '#141414',

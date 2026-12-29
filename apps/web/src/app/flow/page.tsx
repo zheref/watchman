@@ -1,6 +1,7 @@
 import { sourceGaps } from '@watchman/core';
 import type { Metadata } from 'next';
-import { DashboardShell } from '@/components/dashboard/DashboardShell';
+import { dashboardRoute } from '@/components/dashboard/DashboardRoute';
+import type { DashboardData } from '@/lib/dashboard-data';
 import {
   BackToStart,
   ScrollingTable as DataTable,
@@ -15,7 +16,6 @@ import { Provenance, Tile, TileGrid } from '@/components/metro';
 import { linkDestination } from '@watchman/ui';
 import { flowDetail } from '@/lib/details';
 import { plural } from '@/lib/tiles';
-import { getDashboardData } from '@/server/dashboard';
 
 export const metadata: Metadata = {
   title: 'Flow · Almighty',
@@ -25,14 +25,13 @@ export const metadata: Metadata = {
 
 const KIND_WORD = { pr: 'Pull request', issue: 'Issue', card: 'Card' } as const;
 
-export default async function FlowPage() {
-  const data = await getDashboardData();
+function snapshotContent(data: DashboardData) {
   const now = new Date(data.snapshot.generated_at);
   const detail = flowDetail(data.snapshot, now, {
     utcOffsetMinutes: data.snapshot.utc_offset_minutes,
   });
   return (
-    <DashboardShell view="flow" title="flow" data={data}>
+    <>
       <BackToStart />
       <GapList gaps={sourceGaps(data.snapshot, 'flow')} />
       {detail.state === 'no_data' ? (
@@ -149,6 +148,10 @@ export default async function FlowPage() {
           </DetailSection>
         </>
       )}
-    </DashboardShell>
+    </>
   );
+}
+
+export default function FlowPage() {
+  return dashboardRoute('flow', snapshotContent);
 }

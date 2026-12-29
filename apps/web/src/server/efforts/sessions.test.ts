@@ -1,0 +1,309 @@
+import { mkdtemp, mkdir, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { parseSession, privateSessions } from './sessions';
+
+const id = '01234567-89ab-cdef-8901-23456789abcd';
+const at = '2026-12-09T13:00:00.000Z';
+const before = '2026-12-09T12:00:00.000Z';
+const repo = { slug: 'example/watchman', family: 'almighty', path: '/code/watchman' };
+const context = { repositories: [repo], roots: [repo], titles: new Map([[id, 'Private chat']]) };
+const lines = (...records: unknown[]) => records.map((record) => JSON.stringify(record)).join('\n');
+
+describe('privileged session excerpts', () => {
+  it('selects an assistant text excerpt and ignores raw messages and tool output', () => {
+    const log = lines(
+      {
+        type: 'session_meta',
+        timestamp: before,
+        payload: { id, cwd: repo.path, git: { branch: 'codex/work' } },
+      },
+      { type: 'turn_context', payload: { model: 'codex', effort: 'medium' } },
+      {
+        type: 'response_item',
+        timestamp: at,
+        payload: {
+          type: 'message',
+          role: 'assistant',
+          content: [
+            { type: 'output_text', text: 'Done with secret=hidden value' },
+            { type: 'image', text: 'hidden image' },
+          ],
+        },
+      },
+      {
+        type: 'response_item',
+        timestamp: at,
+        payload: { type: 'message', role: 'user', content: 'raw prompt' },
+      },
+      {
+        type: 'response_item',
+        timestamp: at,
+        payload: { type: 'function_call_output', role: 'assistant', content: 'raw tool output' },
+      },
+      { type: 'event_msg', timestamp: at, payload: { type: 'task_complete' } },
+    );
+    const result = parseSession(
+      { path: '/private/log', surface: 'codex', mtime: at },
+      log,
+      context,
+    );
+    expect(result).toMatchObject({
+      title: 'Private chat',
+      branch: 'codex/work',
+      note: 'Done with secret=[redacted] value',
+      noteAt: at,
+      status: 'finished',
+      closedAt: at,
+      model: 'codex',
+      effort: 'medium',
+      links: [{ label: 'Open in Codex', url: `codex://threads/${id}` }],
+    });
+    expect(JSON.stringify(result)).not.toMatch(
+      /\/private\/log|raw prompt|raw tool output|hidden image/,
+    );
+  });
+
+  it('requires a tracked checkout or trusted origin and valid session UUID', () => {
+    const file = { path: '/any', surface: 'codex' as const, mtime: at };
+    expect(
+      parseSession(
+        file,
+        lines({ type: 'session_meta', payload: { id, cwd: '/elsewhere/repo' } }),
+        context,
+      ),
+    ).toBeNull();
+    expect(
+      parseSession(
+        file,
+        lines({ type: 'session_meta', payload: { id: 'bad', cwd: repo.path } }),
+        context,
+      ),
+    ).toBeNull();
+    expect(
+      parseSession(
+        file,
+        lines(
+          {
+            type: 'session_meta',
+            payload: {
+              id,
+              cwd: '/elsewhere/repo',
+              git: { repository_url: 'git@github.com:example/watchman.git' },
+            },
+          },
+          { type: 'event_msg', payload: { type: 'turn_aborted' } },
+        ),
+        context,
+      ),
+    ).toMatchObject({ status: 'cancelled', repository: repo.slug, updatedAt: at });
+  });
+
+  it('reads both harnesses without exposing sidechains or raw API contents', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'efforts-session-'));
+    const home = await realpath(temp);
+    try {
+      const local = { ...repo, path: join(home, 'Code', 'watchman') };
+      const codex = join(home, '.codex', 'sessions', '2026', '12', '09', 'rollout.jsonl');
+      const claude = join(
+        home,
+        '.claude',
+        'projects',
+        local.path.replace(/[^a-zA-Z0-9]/g, '-'),
+        `${id}.jsonl`,
+      );
+      await mkdir(dirname(codex), { recursive: true });
+      await mkdir(dirname(claude), { recursive: true });
+      await writeFile(
+        codex,
+        lines(
+          { type: 'session_meta', payload: { id, cwd: local.path } },
+          { type: 'event_msg', timestamp: before, payload: { type: 'task_started' } },
+        ),
+      );
+      await writeFile(
+        join(home, '.codex', 'session_index.jsonl'),
+        lines({ id, thread_name: 'Codex status' }),
+      );
+      await writeFile(
+        claude,
+        lines(
+          { type: 'custom-title', customTitle: 'Claude status' },
+          {
+            type: 'user',
+            sessionId: id,
+            cwd: local.path,
+            timestamp: before,
+            message: { content: 'prompt' },
+          },
+          {
+            type: 'assistant',
+            sessionId: id,
+            cwd: local.path,
+            timestamp: at,
+            message: {
+              model: 'opus',
+              content: [{ type: 'text', text: 'Review ready' }],
+              stop_reason: 'end_turn',
+            },
+          },
+          {
+            type: 'assistant',
+            isSidechain: true,
+            sessionId: id,
+            cwd: local.path,
+            timestamp: at,
+            message: { content: 'private sidechain' },
+          },
+          { type: 'api-request-route', credential: 'private credential' },
+        ),
+      );
+      const result = await privateSessions(home, new Date(at), [local], {
+        roots: [local],
+        efforts: [],
+        failures: 0,
+      });
+      expect(result.failures).toBe(0);
+      expect(result.efforts).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ title: 'Codex status', status: 'ongoing', surface: 'Codex' }),
+          expect.objectContaining({
+            title: 'Claude status',
+            status: 'finished',
+            surface: 'Claude Code',
+            note: 'Review ready',
+          }),
+        ]),
+      );
+      expect(JSON.stringify(result)).not.toMatch(/private sidechain|private credential|prompt/);
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('metadata-only private sessions', () => {
+  it('uses exact workspace identity and conversation activity without returning raw contents', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'efforts-harnesses-'));
+    const home = await realpath(temp);
+    try {
+      const primary = {
+        ...repo,
+        path: join(home, 'watchman'),
+        branch: 'main',
+        defaultBranch: 'main',
+      };
+      const checkout = { ...primary, path: join(home, 'linked'), branch: 'grok/feature' };
+      const worktreeId = 'worktree:example/watchman:abcd';
+      await mkdir(join(primary.path, '.git'), { recursive: true });
+      await mkdir(checkout.path);
+      await writeFile(join(checkout.path, '.git'), 'gitdir: /fixture/git');
+      const first = new Date(Date.now() + 1_000).toISOString();
+      const last = new Date(Date.now() + 2_000).toISOString();
+      const unrelatedId = 'f1234567-89ab-cdef-8901-23456789abcd';
+      const grok = join(
+        home,
+        '.grok',
+        'sessions',
+        checkout.path.replaceAll('/', '%2F'),
+        'prompt_history.jsonl',
+      );
+      const agy = join(home, '.gemini', 'antigravity-cli');
+      const db = join(agy, 'conversations', id + '.db');
+      await mkdir(dirname(grok), { recursive: true });
+      await mkdir(dirname(db), { recursive: true });
+      await mkdir(join(agy, 'cache'), { recursive: true });
+      await writeFile(
+        grok,
+        lines(
+          { session_id: id, timestamp: first, prompt: 'private text' },
+          { session_id: id, timestamp: last, prompt: 'latest private text' },
+          { session_id: unrelatedId, timestamp: '2000-01-01T10:00:00.000Z' },
+          { session_id: '../../invalid', timestamp: last },
+        ),
+      );
+      await writeFile(db, 'private database');
+      await utimes(db, new Date(first), new Date(first));
+      await symlink(db, join(agy, 'conversations', unrelatedId + '.db'));
+      await writeFile(
+        join(agy, 'cache', 'last_conversations.json'),
+        JSON.stringify({
+          [primary.path]: id,
+          [checkout.path]: unrelatedId,
+          '/different/checkout': id,
+        }),
+      );
+
+      const result = await privateSessions(home, new Date(last), [primary], {
+        roots: [primary, checkout],
+        failures: 0,
+        efforts: [
+          {
+            id: worktreeId,
+            title: 'Linked checkout',
+            family: repo.family,
+            repository: repo.slug,
+            type: 'worktree',
+            status: 'ongoing',
+            stale: false,
+            path: checkout.path,
+            branch: checkout.branch,
+            updatedAt: first,
+            links: [],
+          },
+        ],
+      });
+      expect(result.failures).toBe(0);
+      expect(result.efforts).toHaveLength(3);
+      expect(result.efforts).toContainEqual(
+        expect.objectContaining({
+          id: 'session:grok:' + id,
+          path: checkout.path,
+          sessionWorktreeId: worktreeId,
+          updatedAt: last,
+          createdAt: first,
+        }),
+      );
+      expect(
+        result.efforts.find((row) => row.id === 'session:grok:' + unrelatedId),
+      ).not.toHaveProperty('path');
+      expect(result.efforts).toContainEqual(
+        expect.objectContaining({
+          id: 'session:antigravity:' + id,
+          path: primary.path,
+          updatedAt: first,
+        }),
+      );
+      expect(
+        result.efforts.find((row) => row.id === 'session:antigravity:' + id)?.sessionWorktreeId,
+      ).toBeUndefined();
+      expect(JSON.stringify(result)).not.toMatch(/private text|private database/);
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps changed and default workspace branches from supplying fold evidence', () => {
+    const parsed = (gitBranch: string, branch: string) =>
+      parseSession(
+        { path: '/fixture/log', surface: 'claude', mtime: at },
+        lines({
+          type: 'user',
+          sessionId: id,
+          cwd: repo.path,
+          gitBranch,
+          timestamp: at,
+          message: { content: 'prompt' },
+        }),
+        {
+          ...context,
+          roots: [{ ...repo, defaultBranch: 'main' }],
+          checkouts: new Map([[repo.path, { branch, createdAt: before }]]),
+        },
+      );
+    expect(parsed('main', 'main')?.verifiedSessionBranch).toBeUndefined();
+    expect(parsed('feature', 'main')?.path).toBeUndefined();
+    expect(parsed('feature', 'feature')?.verifiedSessionBranch).toBe(true);
+  });
+});

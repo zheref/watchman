@@ -1,6 +1,7 @@
 import { METRIC_NAMES, sourceGaps } from '@watchman/core';
 import type { Metadata } from 'next';
-import { DashboardShell } from '@/components/dashboard/DashboardShell';
+import { dashboardRoute } from '@/components/dashboard/DashboardRoute';
+import type { DashboardData } from '@/lib/dashboard-data';
 import {
   BackToStart,
   ScrollingTable as DataTable,
@@ -12,7 +13,6 @@ import {
 } from '@/components/dashboard/parts';
 import { Provenance } from '@/components/metro';
 import { metricsDetail, type MetricCellView } from '@/lib/details';
-import { getDashboardData } from '@/server/dashboard';
 
 export const metadata: Metadata = {
   title: 'Metrics · Almighty',
@@ -38,17 +38,18 @@ function trendCell(cell: MetricCellView) {
   );
 }
 
-export default async function MetricsPage() {
-  const data = await getDashboardData();
+function snapshotContent(data: DashboardData, demo = true) {
   const detail = metricsDetail(data.snapshot);
   return (
-    <DashboardShell view="metrics" title="metrics" data={data}>
-      <BackToStart />
+    <>
+      {demo && <BackToStart />}
       <GapList gaps={sourceGaps(data.snapshot, 'metrics')} />
-      <Text textStyle="metro.body" mt="3">
-        The sixteen merge-priority metrics: {METRIC_NAMES.join(', ')}. They come from a scorecard
-        source; until one reports, every metric reads “no data”, never an invented value.
-      </Text>
+      {demo && (
+        <Text textStyle="metro.body" mt="3">
+          The sixteen merge-priority metrics: {METRIC_NAMES.join(', ')}. They come from a scorecard
+          source; until one reports, every metric reads “no data”, never an invented value.
+        </Text>
+      )}
       {detail.state === 'no_data' ? (
         <NoDataBlock reason={detail.reason} stamp={detail.stamp} />
       ) : detail.projects.length === 0 ? (
@@ -58,6 +59,7 @@ export default async function MetricsPage() {
           <DetailSection
             key={p.project}
             id={`project-${i}`}
+            headingLevel={demo ? 2 : 3}
             title={`${p.project} · ${p.reported} of ${p.cells.length} reported`}
           >
             <DataTable
@@ -68,6 +70,10 @@ export default async function MetricsPage() {
           </DetailSection>
         ))
       )}
-    </DashboardShell>
+    </>
   );
+}
+
+export default function MetricsPage() {
+  return dashboardRoute('metrics', snapshotContent, (data) => snapshotContent(data, false));
 }

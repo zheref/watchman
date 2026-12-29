@@ -3,21 +3,18 @@
 The product is called Almighty (codename Watchman).
 
 Watchman is a personal, single-user executive dashboard. It answers one question quickly:
-_what needs my attention right now, and how is everything else going?_ It is **read-only** by
-design: it shows state and links out to wherever an item can be acted on, but it never approves,
-merges, halts or pays for anything itself.
+_what needs my attention right now, and how is everything else going?_ Start shows four
+customisable Metro tiles and **Efforts** opens the command center for project families.
+Almighty is strictly read-only on every connection: authenticated localhost access adds
+private local detail such as session excerpts, and LAN and MCP access show the shared
+read-only view. See [effort sources](docs/effort-sources.md).
 
-The home screen is four tiles, each of which opens a drill-down view:
-
-| Tile          | Shows                                                                         |
-| ------------- | ----------------------------------------------------------------------------- |
-| **Attention** | the few items that are waiting on the owner, ranked, each one click away      |
-| **Flow**      | how work is moving: open, stale and finished work, this week against the last |
-| **Spend**     | AI and compute usage against each provider's quota reset, plus monthly cost   |
-| **Metrics**   | quality-metric trends per project; shows "no data" until a real feed exists   |
-
-Every figure carries its source and an as-of time, and missing data is labelled as missing rather
-than filled in.
+| Tile          | Shows                                                                  |
+| ------------- | ---------------------------------------------------------------------- |
+| **Attention** | Blocked, stale, in-review and finished-but-open efforts, blocked first |
+| **Flow**      | Active work by project and deliveries in the last seven days           |
+| **Spend**     | Local session activity and dated cost and quota readings               |
+| **Metrics**   | Operational effort counts and dated quality readings                   |
 
 ## Roadmap
 
@@ -25,7 +22,7 @@ than filled in.
 | ------- | ------------------------------------------------------------------------------- |
 | v0      | a Claude artifact rendering the four tiles from a local snapshot                |
 | v1      | the Next.js web app in `apps/web`                                               |
-| v1      | a read-only MCP server in `packages/mcp`, so agents can read the same views     |
+| v1      | a read-only MCP server in `packages/mcp` that exposes saved snapshot sections   |
 | v1      | an Expo app in `apps/mobile` that shows the Attention tile from `packages/core` |
 
 The workspace, tooling and CI are in place, along with the Metro theme, the shared domain model,
@@ -62,7 +59,7 @@ config, and a Vitest config that runs every `packages/*` project, `apps/web`, `a
 
 ### The snapshot model
 
-Everything the dashboard shows comes from one versioned document, the **snapshot**
+Recorded measurements, the demo, and snapshot consumers use one versioned document, the **snapshot**
 (`packages/core/src/snapshot.ts`), with four sections: Attention, Flow, Spend and Metrics.
 
 - Every figure lives in a record that carries its `source` and `as_of` (ISO 8601 with an offset).
@@ -244,38 +241,32 @@ source.
 
 ## The web dashboard
 
-`apps/web` is the v1 dashboard: one screen that says what needs the owner's yes, how work flows,
-what AI costs against each quota reset, and how quality trends. It is read-only: every item links
-out to where it is revised, halted or unblocked, and there is no approve, merge, halt or pay
-control anywhere.
+The authenticated web pivot links to Start, Efforts, Attention, Flow, Spend, and Metrics.
+Start and the four drill-downs use the same folded live effort collection as the Efforts board.
 
-- **Home (`/`).** Four Metro tiles, most valuable first: **Attention** (the top five items waiting
-  on the owner, ranked by value and urgency in `packages/core`, each a link to where it is acted
-  on), **Flow** (done this week against last, open PRs and issues, stale items over three days, the
-  handoff board by state, the busiest projects), **Spend** (the month's cost in USD and COP, each
-  provider's quota against its reset with a countdown) and **Metrics** (projects reporting the
-  sixteen merge-priority metrics; "no data" until a scorecard source exists, never invented
-  values). Every tile carries its source and as-of stamp, marks manual and partial figures, and the
-  page shows the data's as-of time, its source, when the server last read it, and a "synthetic
-  data" badge on synthetic data.
-- **Drill-downs.** Each tile's title opens its view: `/attention` (every eligible item, ranked,
-  with value × urgency), `/flow` (per project, stale items, the board), `/spend` (per-provider cost
-  and quota with meters) and `/metrics` (sixteen metrics per project with trends). The pivot and a
-  "Back to start" link lead back.
-- **Layout.** "Customise tiles" shows, hides and reorders the tiles (checkboxes and move buttons,
-  all keyboard operable, changes announced), with a reset. The layout is kept in this browser's
-  `localStorage` (single user). An inline script in the root layout applies the saved layout as
-  CSS before the first paint, so a customised home never flashes the default; the server always
-  renders the default order, so hydration never mismatches.
-- **Data, server-side only.** Server components read the snapshot through `packages/core` in
-  `src/server/` (`server-only`): the newest `snapshot-<ISO>.json` in `WATCHMAN_SNAPSHOT_DIR`, or the
-  committed synthetic fixture `full.json` when the variable is unset. A newest file that is
-  half-written or invalid is passed over for the one before it, with a notice; a configured
-  directory that cannot be read shows every tile as "no data" with the reason, never the fixture.
-- **Freshness.** Dashboard routes read the latest snapshot on each request. Next.js waits for
-  a live request before reading the file, so the build never embeds private tile values.
-  An open page refreshes after 20 minutes once hidden or idle for two minutes.
-  The refreshed time describes the read. The as-of time describes the source.
+- **Start (`/`).** The four Metro tiles summarise Attention, Flow, Spend and Metrics. Each
+  title opens its drill-down. “Customise tiles” shows, hides and reorders tiles, with a reset.
+  Layout changes are saved in this browser.
+- **Efforts (`/efforts`).** The command center has status filters, project families,
+  tile/list/panorama views, and older history. Effort links on dashboard views open the
+  specific folded effort here. Every action is a link out; authenticated localhost sessions
+  also see private local detail. See the [Efforts behavior spec](docs/Features/Efforts.md).
+- **Attention and Flow.** `/attention` shows active blocked, stale, in-review and finished-but-open
+  efforts, with blocked work first. `/flow` shows deliveries in the last seven days and active
+  efforts by project. Both views link to the underlying effort.
+- **Spend and Metrics.** `/spend` shows observed local session activity on privileged localhost
+  connections, alongside dated cost and quota readings when available. `/metrics` shows
+  operational effort counts and dated scorecard readings when available. Missing readings say
+  “No data”.
+- **Freshness.** The live collection refreshes every minute and polls every two seconds while
+  sources are still collecting. The views show the collection time and source health, including
+  partial or unavailable data.
+- **Recorded data.** At request time the server reads the newest usable
+  `snapshot-<ISO>.json` in `WATCHMAN_SNAPSHOT_DIR` for cost, quota and quality measurements.
+  The reader falls back to `snapshot.json` when no timestamped candidate is usable. If a
+  directory is configured and no snapshot is usable, the measurements show “No data”.
+  The standalone demo uses the labelled synthetic sample when the variable is unset.
+
 - **Nothing reaches a browser that names the data's location.** `npm run build` ends with
   `scripts/check-client-bundle.mjs`, a tripwire over the build output: it fails if the client
   bundle names the variable, Node's file system or the loader's error text, or (when the build
@@ -317,8 +308,8 @@ those figures. Deploys build from source, without the variable.
 
 Use a stable checkout on a Mac with Node 24, npm 11 and a signed-in GitHub CLI.
 The LAN wrapper protects the entire dashboard, including assets, with HTTP Basic authentication.
-Use only a trusted private network. HTTP does not encrypt credentials or figures.
-Never forward the port, open a tunnel or reuse a password from another service.
+Use HTTPS for access from other devices on your private network. Keep the LAN ports off
+the public internet and use a password unique to Watchman.
 
 1. Run `npm ci` and `npm run lan:install`. The installer builds the web app if needed,
    creates an owner-only `~/.config/watchman/lan.env` without overwriting an existing file,
@@ -334,11 +325,30 @@ Never forward the port, open a tunnel or reuse a password from another service.
    directory, also set `WATCHMAN_SNAPSHOT_DIR` in the env file. Check the source and time
    on each tile. Missing sources can leave partial results. An unreadable directory produces
    no data. Never publish, copy or commit a data-bearing `apps/web/.next/` build.
-4. Once login works, set `WATCHMAN_LAN_HOST` to the Mac's private LAN IPv4 address and
-   run `npm run lan:start` again. The same login still protects 127.0.0.1 on that port. Reserve that address on your network. Use
-   `npm run lan:status` to find the Mac's `.local` name. From a phone and laptop on
-   the same Wi-Fi, visit `http://<LocalHostName>.local:4777/` or use the private IP.
-   Check the password prompt and all four tiles. Repeat after reboot and sign-in.
+4. Reserve the Mac's private LAN IPv4 address on your network. Provision a PEM server
+   certificate with that IP in its subject alternative names and the matching unencrypted
+   PEM key. Keep the key owner-readable only and install the issuing CA on every client
+   that needs to open Watchman, including browsers that open it through AnteikuNET.
+   Set these values in `lan.env`, using your actual address and absolute paths.
+
+   ```dotenv
+   WATCHMAN_LAN_HOST=192.168.1.81
+   WATCHMAN_LAN_PORT=4777
+   WATCHMAN_LAN_TLS_CERT=/absolute/path/to/server.crt
+   WATCHMAN_LAN_TLS_KEY=/absolute/path/to/server.key
+   WATCHMAN_LAN_TLS_PORT=4778
+   ```
+
+5. Run `npm run lan:start` and check `npm run lan:logs` for all three listeners.
+   From a client on the same network, open `https://192.168.1.81:4778/` and check
+   the password prompt and tiles. The LAN HTTP root on port 4777 redirects there
+   without requesting credentials. On the Mac, use `http://127.0.0.1:4777/` for
+   authenticated session excerpts and other private local detail. Repeat the checks after reboot and sign-in.
+
+Either TLS path or the TLS port setting selects HTTPS mode. Invalid TLS configuration
+or a failed bind stops startup. The service keeps the legacy HTTP configuration when
+all three TLS settings are absent. Renew the certificate before expiry and restart
+the LaunchAgent to load the replacement.
 
 The LaunchAgent uses RunAtLoad and KeepAlive. It restarts after a crash and at user login
 after reboot. It cannot serve before login or while the Mac sleeps. Use `npm run lan:logs`
@@ -348,9 +358,47 @@ rebuilds and restarts a loaded service. Reinstall from the permanent checkout be
 retiring a worktree. VS Code and Zed expose these tasks. Stop the agent before launching
 the VS Code loopback debugger on the same port.
 
+### Verify LAN HTTPS from Node
+
+From the Watchman checkout, run the probe with the issuing CA certificate bundle in PEM format.
+
+```sh
+npm run lan:verify-https -- --ca /path/to/issuing-ca.pem
+```
+
+The probe reads the configured IPv4 address and TLS port from `~/.config/watchman/lan.env`.
+Use `WATCHMAN_LAN_ENV_FILE` to select a different LAN configuration file. On a
+separate client, its copy only needs the LAN host, port and TLS settings, with
+no password or private key material. The probe connects directly to the HTTPS
+listener, validates the chain and IP subject alternative name against the
+supplied CA, and succeeds when an unauthenticated request to `/` receives
+HTTP 401 with a Basic challenge.
+
+For another Node client that uses Node's default trust store, add the CA for
+that invocation by setting `NODE_EXTRA_CA_CERTS` before Node starts.
+
+```sh
+NODE_EXTRA_CA_CERTS=/path/to/issuing-ca.pem node path/to/client.mjs
+```
+
+If OpenSSL 3 reports `permitted subtree violation` for a leaf with a numeric
+common name and an IP-only subject alternative name, check the issuing CA's DNS
+name constraints. OpenSSL 3 can evaluate the numeric common name against the DNS
+constraints in this case. Reissue the leaf with only an organization (`O`) in
+the subject, omitting the common name (`CN`). Keep the reserved IPv4 address
+as an `IP` subject alternative name allowed by the CA, then restart Watchman
+and rerun the probe.
+
+Watchman blocks the client IP for 60 seconds after five failed Basic logins
+within five minutes and returns HTTP 429 with `Retry-After`. If a browser keeps
+reusing stale credentials, close its private windows, wait for the block to
+expire, then open a fresh private window. Use the current
+`WATCHMAN_LAN_USER` and `WATCHMAN_LAN_PASSWORD` from the owner-only
+`~/.config/watchman/lan.env` on the server.
+
 ## The MCP server
 
-`packages/mcp` lets agents read the dashboard's four views through the
+`packages/mcp` lets agents read the four saved snapshot sections through the
 [Model Context Protocol](https://modelcontextprotocol.io), built on the official TypeScript SDK
 (v2: `@modelcontextprotocol/server`). It has exactly four tools, `get_attention`, `get_flow`,
 `get_spend` and `get_metrics`, all annotated read-only, and no resources, prompts or write tools; a
@@ -359,10 +407,12 @@ time bound (`since` as ISO 8601 and/or `window` such as `7d`), validated, and an
 whose top level carries `source` and `as_of`. A section nobody reported is an explicit `no_data`
 record with its reason, and a typed-in figure carries `"manual": true`.
 
-It reads what the web app reads, through the same `packages/core` reader: the newest usable
-`snapshot-<ISO>.json` in `WATCHMAN_SNAPSHOT_DIR`, or, with the variable unset, the committed
-synthetic fixture, and then every response says `"synthetic": true`. It makes no network call and
-holds no token. It speaks stdio only: there is no HTTP transport, and the entry refuses to start on
+The MCP server uses the `packages/core` snapshot reader, which also supplies recorded measurements
+to the web app. It reads the newest usable `snapshot-<ISO>.json` in `WATCHMAN_SNAPSHOT_DIR`
+and falls back to `snapshot.json` when no timestamped candidate is usable. With the variable unset,
+it reads the committed synthetic fixture and every response says `"synthetic": true`.
+Authenticated web Attention and Flow use the live effort collection. The MCP server makes no
+network call and holds no token. It speaks stdio only: there is no HTTP transport, and the entry refuses to start on
 any other `WATCHMAN_MCP_TRANSPORT`.
 
 ```bash

@@ -1,5 +1,5 @@
 import { createSystem, defaultConfig, defineConfig, defineTextStyles } from '@chakra-ui/react';
-import { ACCENTS, FONT_STACK, MONO_STACK, NEUTRALS, type Accent } from './palette';
+import { ACCENTS, FONT_STACK, HOVER_OPACITY, MONO_STACK, NEUTRALS, type Accent } from './palette';
 import { pivotRecipe } from './recipes/pivot';
 import { tileRecipe } from './recipes/tile';
 
@@ -45,19 +45,47 @@ const textStyles = defineTextStyles({
   'metro.caption': { value: { fontSize: 'sm', letterSpacing: 'wide', lineHeight: 'moderate' } },
 });
 
+const enabled = ':not(:disabled, [aria-disabled=true], [data-disabled])';
+const tileRoot = '[data-part=root][data-state]';
+const linkedTile = `${tileRoot}:is(a[href], :has([data-part=title-link][href]${enabled}))${enabled}`;
+const normalLink = `a[href]:not([data-part=pivot-link], [data-part=title-link], ${tileRoot})`;
+const enabledAction = `:is(${normalLink}, button, summary, select, textarea, input:not([type=hidden]), [role=button], [role=link])${enabled}`;
+const tileHoverOpacity = `var(--watchman-tile-hover-opacity, ${HOVER_OPACITY})`;
+
+function hoverBackground(opacity: number | string) {
+  const tint = `rgb(255 255 255 / ${opacity})`;
+  return `linear-gradient(${tint}, ${tint})`;
+}
+
 const config = defineConfig({
   globalCss: {
     'html, body': { bg: 'bg', color: 'fg', fontFamily: 'body' },
     '::selection': { bg: 'tile.cobalt', color: 'tile.fg' },
-    // Belt and braces beside every recipe's `_motionSafe`: no motion for anyone who asked for none.
+    // Keep selection and editing native while using the same arrow throughout the interface.
     '*, *::before, *::after': {
+      cursor: 'default !important',
       _motionReduce: {
         animationDuration: '0.01ms !important',
         animationIterationCount: '1 !important',
-        transitionDuration: '0.01ms !important',
+        transitionDuration: '0s !important',
         scrollBehavior: 'auto !important',
       },
     },
+    // Paint the tint as a background layer so foreground text and focus are unaffected.
+    [`${enabledAction}:not(${linkedTile} [data-part=body] a[href]):hover`]: {
+      '@media (hover: hover)': {
+        backgroundImage: `${hoverBackground(tileHoverOpacity)} !important`,
+      },
+    },
+    [`${linkedTile}:hover`]: {
+      '@media (hover: hover)': {
+        backgroundImage: `${hoverBackground(tileHoverOpacity)}, var(--watchman-tile-pattern, none) !important`,
+      },
+    },
+    [`${linkedTile}:hover:not(:has([data-part=body] a[href]:hover)) [data-part=title], ${normalLink}${enabled}:hover`]:
+      {
+        '@media (hover: hover)': { textDecoration: 'underline' },
+      },
   },
   theme: {
     tokens: {

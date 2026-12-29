@@ -1,6 +1,7 @@
 import { formatAsOf, sourceGaps } from '@watchman/core';
 import type { Metadata } from 'next';
-import { DashboardShell } from '@/components/dashboard/DashboardShell';
+import { dashboardRoute } from '@/components/dashboard/DashboardRoute';
+import type { DashboardData } from '@/lib/dashboard-data';
 import {
   BackToStart,
   Badge,
@@ -14,28 +15,30 @@ import {
 import { Provenance, Tile, TileGrid } from '@/components/metro';
 import { spendDetail } from '@/lib/details';
 import { plural } from '@/lib/tiles';
-import { getDashboardData } from '@/server/dashboard';
 
 export const metadata: Metadata = {
   title: 'Spend · Almighty',
   description: 'Quota used against each weekly reset, and the month’s cost in USD and COP.',
 };
 
-export default async function SpendPage() {
-  const data = await getDashboardData();
+function snapshotContent(data: DashboardData, demo = true) {
   const now = new Date(data.snapshot.generated_at);
   const detail = spendDetail(data.snapshot, now, {
     utcOffsetMinutes: data.snapshot.utc_offset_minutes,
   });
   return (
-    <DashboardShell view="spend" title="spend" data={data}>
-      <BackToStart />
+    <>
+      {demo && <BackToStart />}
       <GapList gaps={sourceGaps(data.snapshot, 'spend')} />
       {detail.state === 'no_data' ? (
         <NoDataBlock reason={detail.reason} stamp={detail.stamp} />
       ) : (
         <>
-          <DetailSection id="month" title={`cost in ${detail.summary.month}`}>
+          <DetailSection
+            id="month"
+            title={`cost in ${detail.summary.month}`}
+            headingLevel={demo ? 2 : 3}
+          >
             {detail.summary.total === null ? (
               <NoDataBlock
                 reason={`no provider reported a cost for ${detail.summary.month}`}
@@ -44,7 +47,7 @@ export default async function SpendPage() {
             ) : (
               <TileGrid label="Monthly cost">
                 <Tile
-                  title="This month"
+                  title={demo ? 'This month' : detail.summary.month}
                   size="wide"
                   accent="crimson"
                   headingLevel={3}
@@ -88,7 +91,7 @@ export default async function SpendPage() {
             />
           </DetailSection>
 
-          <DetailSection id="quotas" title="quota against the reset">
+          <DetailSection id="quotas" title="quota against the reset" headingLevel={demo ? 2 : 3}>
             <Text textStyle="metro.body" mb="3">
               Countdowns run from the data’s as-of time to each provider’s next reset.
             </Text>
@@ -134,6 +137,10 @@ export default async function SpendPage() {
           </DetailSection>
         </>
       )}
-    </DashboardShell>
+    </>
   );
+}
+
+export default function SpendPage() {
+  return dashboardRoute('spend', snapshotContent, (data) => snapshotContent(data, false));
 }

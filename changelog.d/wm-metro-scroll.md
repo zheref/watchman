@@ -1,0 +1,1 @@
+- **Almighty navigation**: scroll dashboard tabs, project families, and the family panorama from edge to edge with native horizontal scrolling.

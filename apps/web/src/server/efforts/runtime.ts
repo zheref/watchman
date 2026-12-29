@@ -1,0 +1,152 @@
+import 'server-only';
+
+import { execFile } from 'node:child_process';
+import { constants } from 'node:fs';
+import { open, readdir } from 'node:fs/promises';
+import { isAbsolute, relative, sep } from 'node:path';
+import { promisify } from 'node:util';
+
+const exec = promisify(execFile);
+export type EffortCommand = (
+  tool: 'gh' | 'git' | 'nen',
+  args: string[],
+  cwd?: string,
+) => Promise<string>;
+
+export async function inBatches<T, R>(
+  input: readonly T[],
+  width: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const result: R[] = [];
+  for (let i = 0; i < input.length; i += width) {
+    result.push(...(await Promise.all(input.slice(i, i + width).map(fn))));
+  }
+  return result;
+}
+
+let running = 0;
+const waiting: (() => void)[] = [];
+export const command: EffortCommand = async (tool, args, cwd) => {
+  if (running < 8) running += 1;
+  else await new Promise<void>((resolve) => waiting.push(resolve));
+  try {
+    const env = {
+      NODE_ENV: process.env.NODE_ENV,
+      PATH: process.env.PATH,
+      HOME: process.env.HOME,
+      LANG: process.env.LANG,
+      LC_ALL: process.env.LC_ALL,
+      XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+      XDG_STATE_HOME: process.env.XDG_STATE_HOME,
+      ...(tool === 'gh'
+        ? {
+            GH_CONFIG_DIR: process.env.GH_CONFIG_DIR,
+            GH_TOKEN: process.env.GH_TOKEN,
+            GITHUB_TOKEN: process.env.GITHUB_TOKEN,
+          }
+        : {}),
+      GH_PROMPT_DISABLED: '1',
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_OPTIONAL_LOCKS: '0',
+    };
+    const { stdout } = await exec(tool, args, {
+      cwd,
+      env,
+      timeout: 18_000,
+      maxBuffer: 16 * 1024 * 1024,
+      windowsHide: true,
+    });
+    return stdout;
+  } finally {
+    const next = waiting.shift();
+    if (next) next();
+    else running -= 1;
+  }
+};
+
+export function below(root: string, path: string): boolean {
+  const remainder = relative(root, path);
+  return (
+    remainder === '' ||
+    (remainder !== '..' && !remainder.startsWith(`..${sep}`) && !isAbsolute(remainder))
+  );
+}
+
+export async function directory(path: string) {
+  try {
+    return await readdir(path, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+/** Read whole short files, or only both edges of append-only JSONL logs. */
+export async function boundedText(path: string, limit: number, edges = false): Promise<string> {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const { size, mode } = await file.stat();
+    if ((mode & constants.S_IFMT) !== constants.S_IFREG) return '';
+    if (size > limit && !edges) return '';
+    if (size <= limit) {
+      const text = Buffer.alloc(size);
+      const { bytesRead } = await file.read(text, 0, size, 0);
+      return text.toString('utf8', 0, bytesRead);
+    }
+    const half = Math.floor(limit / 2);
+    const head = Buffer.alloc(half);
+    const tail = Buffer.alloc(half);
+    await file.read(head, 0, half, 0);
+    const { bytesRead } = await file.read(tail, 0, half, size - half);
+    const first = head.toString('utf8');
+    const last = tail.toString('utf8', 0, bytesRead);
+    return `${first.slice(0, first.lastIndexOf('\n') + 1)}${last.slice(last.indexOf('\n') + 1)}`;
+  } finally {
+    await file.close();
+  }
+}
+
+export function object(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+export function strings(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((entry): entry is string => typeof entry === 'string')
+    : [];
+}
+
+export function timestamp(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const time = Date.parse(value);
+  return Number.isFinite(time) ? new Date(time).toISOString() : undefined;
+}
+
+export function redactedText(value: unknown, limit = 400): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const clean = value
+    .replace(
+      /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g,
+      '[redacted]',
+    )
+    .replace(/ssh-(?:rsa|ed25519)\s+[A-Za-z0-9+/=]{20,}/g, '[redacted]')
+    .replace(
+      /\b(?:gh[pousr]_|github_pat_|glpat-|xox[baprs]-|sk_(?:live|test)_|sk-(?:proj-|ant-)?)[A-Za-z0-9_-]{12,}\b/g,
+      '[redacted]',
+    )
+    .replace(/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, '[redacted]')
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[redacted]')
+    .replace(/\b(?:Bearer|Basic)\s+[\w+/=.-]+/gi, '[redacted]')
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s/@]+:[^\s/@]+@/gi, '[redacted]@')
+    .replace(
+      /\b([\w-]*(?:token|secret|password|passwd|key|credential|authorization)[\w-]*["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s&;,`]+)/gi,
+      '$1[redacted]',
+    )
+    .replace(/(?:\/Users\/|\/home\/|\/private\/tmp\/|\/tmp\/)[^\s`"'<>)]*/g, '[local path]')
+    .replace(/[\s\u0000-\u001f\u007f]+/g, ' ')
+    .trim();
+  return clean ? clean.slice(0, limit) : undefined;
+}

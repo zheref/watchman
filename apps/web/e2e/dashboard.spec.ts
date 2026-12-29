@@ -29,9 +29,10 @@ function watchErrors(page: Page): string[] {
   return errors;
 }
 
+// Query and measure in one browser call: hydration can remove a hidden slot between calls.
 const tileTitles = (page: Page) =>
-  page.locator('[data-tile-slot]').evaluateAll((slots) =>
-    slots
+  page.evaluate(() =>
+    [...document.querySelectorAll('[data-tile-slot]')]
       .filter((s) => getComputedStyle(s).display !== 'none')
       // The tile, not the inline <style> Emotion puts beside it before hydration; and layout
       // offsets, not client rects, because the entrance animation transforms the tiles.
@@ -112,7 +113,7 @@ test('each tile opens its drill-down, and the drill-down leads back', async ({ p
 for (const width of [390, 1440]) {
   test(`no horizontal scrolling at ${width}px, with screenshots`, async ({ page }) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
-    for (const path of ['/', '/attention', '/flow', '/spend', '/metrics']) {
+    for (const path of ['/', '/efforts', '/attention', '/flow', '/spend', '/metrics']) {
       await page.goto(path);
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
@@ -140,18 +141,21 @@ test('layout customisation by keyboard persists across reload, with no flash and
   await page.keyboard.press('Space');
   await page.getByRole('button', { name: 'Move Spend up' }).focus();
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('status')).toContainText('Spend moved to position 2');
+  await expect(page.locator('[role="status"][aria-live="polite"]')).toContainText(
+    'Spend moved to position 2',
+  );
   // Focus stays on the moved row's button, so a second press keeps moving it.
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('status')).toContainText('Spend moved to position 1');
+  await expect(page.locator('[role="status"][aria-live="polite"]')).toContainText(
+    'Spend moved to position 1',
+  );
   expect(await tileTitles(page)).toEqual(['spend', 'attention', 'flow']);
 
   await page.reload();
-  // Before any script runs past the inline boot one, the saved layout is already on screen.
+  // The saved visual order is already on screen when the reload completes.
   expect(await tileTitles(page)).toEqual(['spend', 'attention', 'flow']);
-  // On this Next.js (16.4) build React hydrates on the first interaction; the first Tab (onto
-  // the skip link, before any tile) is that interaction. From then on the DOM order follows the
-  // layout, so reading and tab order match the screen by the time focus reaches a tile.
+  // The first Tab moves focus to the skip link. Check that the DOM order then matches the
+  // screen so reading and tab order agree before focus reaches a tile.
   await page.keyboard.press('Tab');
   await expect
     .poll(() =>
@@ -190,12 +194,16 @@ test('the served page carries the idle-aware self-refresh', async ({ page }) => 
   expect(html).toMatch(/\(window,1200000,120000\)/);
 });
 
-test('the focus ring on a tile title is visible inside the tile', async ({ page }) => {
+test('the focus ring on a tile title is visible inside the tile', async ({ page, browserName }) => {
   await page.goto('/');
   const link = page.getByRole('link', { name: 'Attention details' });
   await link.focus();
-  await page.keyboard.press('Shift+Tab');
-  await page.keyboard.press('Tab');
+  // WebKit on macOS uses Option-Tab to include links in keyboard focus navigation.
+  const tab = browserName === 'webkit' ? 'Alt+Tab' : 'Tab';
+  await page.keyboard.press(`Shift+${tab}`);
+  await expect(link).not.toBeFocused();
+  await page.keyboard.press(tab);
+  await expect(link).toBeFocused();
   const ring = await link.evaluate((a) => {
     const after = getComputedStyle(a, '::after');
     return { style: after.outlineStyle, width: after.outlineWidth, offset: after.outlineOffset };

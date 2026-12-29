@@ -1,6 +1,7 @@
 import { formatAsOf, sourceGaps } from '@watchman/core';
 import type { Metadata } from 'next';
-import { DashboardShell } from '@/components/dashboard/DashboardShell';
+import { dashboardRoute } from '@/components/dashboard/DashboardRoute';
+import type { DashboardData } from '@/lib/dashboard-data';
 import {
   BackToStart,
   ScrollingTable as DataTable,
@@ -14,19 +15,17 @@ import {
 import { Provenance } from '@/components/metro';
 import { KIND_LABEL, linkDestination, waitedLabel } from '@watchman/ui';
 import { attentionDetail } from '@/lib/details';
-import { getDashboardData } from '@/server/dashboard';
 
 export const metadata: Metadata = {
   title: 'Attention · Almighty',
   description: 'Everything waiting on your yes, ranked by value and urgency.',
 };
 
-export default async function AttentionPage() {
-  const data = await getDashboardData();
+function snapshotContent(data: DashboardData) {
   const now = new Date(data.snapshot.generated_at);
   const detail = attentionDetail(data.snapshot, now);
   return (
-    <DashboardShell view="attention" title="attention" data={data}>
+    <>
       <BackToStart />
       <GapList gaps={sourceGaps(data.snapshot, 'attention')} />
       {detail.state === 'no_data' ? (
@@ -87,6 +86,10 @@ export default async function AttentionPage() {
           )}
         </DetailSection>
       )}
-    </DashboardShell>
+    </>
   );
+}
+
+export default function AttentionPage() {
+  return dashboardRoute('attention', snapshotContent);
 }

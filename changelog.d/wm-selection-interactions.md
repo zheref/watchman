@@ -1,0 +1,1 @@
+- **Almighty interactions**: use a consistent arrow cursor and subtle hover feedback across controls and dashboard tiles; select text to access a convenient copy action.

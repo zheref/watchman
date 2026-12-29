@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import { Open_Sans } from 'next/font/google';
+import { SelectionMenu } from '@/components/metro/SelectionMenu';
 import { ThemeProvider } from '@/components/theme-provider';
 import { layoutBootScript } from '@/lib/layout';
 import { refreshBootScript } from '@/lib/refresh';
@@ -36,7 +37,10 @@ export default function RootLayout({ children }: LayoutProps<'/'>) {
         <script dangerouslySetInnerHTML={{ __html: BOOT }} />
       </head>
       <body>
-        <ThemeProvider>{children}</ThemeProvider>
+        <ThemeProvider>
+          {children}
+          <SelectionMenu />
+        </ThemeProvider>
       </body>
     </html>
   );
