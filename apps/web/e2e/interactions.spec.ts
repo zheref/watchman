@@ -257,3 +257,66 @@ test('dragging over the same text reopens Copy after Escape', async ({ page }) =
   expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(selected);
   await expect(menu).toBeVisible();
 });
+
+/**
+ * Records, at the window in the bubbling phase, whether anything on the page cancelled the next
+ * Shift+F10 or Cmd/Ctrl+A keydown. A native page leaves both to the browser.
+ */
+async function watchShortcuts(page: Page) {
+  await page.evaluate(() => {
+    const seen: Record<string, boolean> = {};
+    (window as Window & { shortcuts?: Record<string, boolean> }).shortcuts = seen;
+    window.addEventListener('keydown', (event) => {
+      if (event.key === 'F10' && event.shiftKey) seen.contextMenu = event.defaultPrevented;
+      if (event.key.toLowerCase() === 'a' && (event.metaKey || event.ctrlKey)) {
+        seen.selectAll = event.defaultPrevented;
+      }
+    });
+  });
+}
+
+async function shortcuts(page: Page) {
+  return page.evaluate(
+    () => (window as Window & { shortcuts?: Record<string, boolean> }).shortcuts ?? {},
+  );
+}
+
+for (const path of ['/', '/attention', '/flow', '/spend', '/metrics']) {
+  test(`${path} keeps native selection: no custom menu, Shift+F10 or Select All handler`, async ({
+    page,
+  }) => {
+    await page.goto(path);
+    await expect(page.locator('[data-selection-surface]')).toHaveCount(0);
+    const heading = page.getByRole('heading', { level: 1 });
+    await heading.evaluate((element) => window.getSelection()?.selectAllChildren(element));
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+    await expect(page.locator('[data-selection-menu]')).toHaveCount(0);
+
+    await watchShortcuts(page);
+    await page.keyboard.press('Shift+F10');
+    await page.keyboard.press('Escape');
+    await heading.evaluate((element) => window.getSelection()?.selectAllChildren(element));
+    await page.keyboard.press('ControlOrMeta+A');
+    expect(await shortcuts(page)).toEqual({ contextMenu: false, selectAll: false });
+    await expect(page.locator('[data-selection-menu]')).toHaveCount(0);
+    await expect(page.getByRole('menu', { name: 'Text selection' })).toHaveCount(0);
+  });
+}
+
+test('/efforts still owns the selection menu and its Shift+F10 and Select All keys', async ({
+  page,
+}) => {
+  await page.goto('/efforts');
+  await expect(page.getByTestId('live-effort-status')).toContainText('Efforts collected');
+  await expect(page.locator('[data-selection-surface]')).toHaveCount(1);
+  const heading = page.getByRole('heading', { name: 'efforts', level: 1 });
+  await heading.evaluate((element) => window.getSelection()?.selectAllChildren(element));
+  const menu = page.getByRole('menu', { name: 'Text selection' });
+  await expect(menu).toBeVisible();
+
+  await watchShortcuts(page);
+  await page.keyboard.press('Shift+F10');
+  await expect(menu.getByRole('menuitem', { name: 'Copy', exact: true })).toBeFocused();
+  await page.keyboard.press('ControlOrMeta+A');
+  expect(await shortcuts(page)).toEqual({ contextMenu: true, selectAll: true });
+});

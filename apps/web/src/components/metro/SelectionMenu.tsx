@@ -292,7 +292,11 @@ export function SelectionMenu() {
         : '';
 
   return (
-    <div ref={surface} style={{ userSelect: 'none', WebkitUserSelect: 'none' }}>
+    <div
+      ref={surface}
+      data-selection-surface=""
+      style={{ userSelect: 'none', WebkitUserSelect: 'none' }}
+    >
       {popup && (
         <chakra.div
           ref={menu}

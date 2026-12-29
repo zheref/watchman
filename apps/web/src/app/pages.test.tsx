@@ -4,10 +4,14 @@ import full from '@watchman/core/fixtures/synthetic/full.json';
 import manualOnly from '@watchman/core/fixtures/synthetic/manual-only.json';
 import pastReset from '@watchman/core/fixtures/synthetic/past-reset.json';
 import sparse from '@watchman/core/fixtures/synthetic/sparse.json';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderMarkup } from '@/test/render';
 import type { DashboardData } from '@/server/snapshot';
 import AttentionPage from './attention/page';
+import EffortsLayout from './efforts/layout';
 import EffortsPage from './efforts/page';
 import FlowPage from './flow/page';
 import MetricsPage from './metrics/page';
@@ -261,6 +265,31 @@ describe('efforts tab', () => {
       expect(html).toContain('data-testid="page-as-of"');
       expect(html).not.toContain('aria-label="Effort board"');
       expect(html).not.toContain('live-effort-status');
+    }
+  });
+});
+
+describe('selection menu scope', () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+
+  it('is mounted by the Efforts layout, after the tab, and nowhere in the root layout', async () => {
+    const tab = await EffortsPage({ searchParams: Promise.resolve({}) });
+    const html = renderMarkup(<EffortsLayout params={Promise.resolve({})}>{tab}</EffortsLayout>);
+    expect(html).toContain('data-selection-surface');
+    expect(html.indexOf('aria-label="Effort board"')).toBeLessThan(
+      html.indexOf('data-selection-surface'),
+    );
+    // The root layout is not renderable outside a Next build (next/font), so its source is
+    // checked instead: Start and the snapshot drill-downs keep the browser's native selection.
+    const root = readFileSync(join(here, 'layout.tsx'), 'utf8');
+    expect(root).not.toMatch(/SelectionMenu|selection/i);
+  });
+
+  it('is absent from Start and every snapshot drill-down', async () => {
+    for (const page of [Home, AttentionPage, FlowPage, SpendPage, MetricsPage]) {
+      const html = await render(page);
+      expect(html).not.toContain('data-selection-surface');
+      expect(html).not.toContain('data-selection-menu');
     }
   });
 });
