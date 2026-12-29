@@ -21,29 +21,27 @@ export function useLiveEfforts({ older = false }: { older?: boolean } = {}) {
       request.current = controller;
       const options = { cache: 'no-store' as const, signal: controller.signal };
       setLoading(true);
+      // Losing access must clear what an earlier, authorised load put on screen.
+      const revoke = () => {
+        setAccess('unavailable');
+        setSnapshot(null);
+        setError('');
+      };
       try {
         const accessResponse = await fetch('/api/efforts/access', options);
+        if (controller.signal.aborted) return;
+        if (accessResponse.status === 401 || accessResponse.status === 403) return revoke();
         if (!accessResponse.ok) throw new Error('Could not check effort access');
         const access = (await accessResponse.json()) as { authenticated: boolean };
         if (controller.signal.aborted) return;
-        if (access.authenticated !== true) {
-          setAccess('unavailable');
-          setSnapshot(null);
-          setError('');
-          return;
-        }
+        if (access.authenticated !== true) return revoke();
         setAccess('authenticated');
         const response = await fetch(
           `/api/efforts?older=${older ? '1' : '0'}${force ? '&refresh=1' : ''}`,
           options,
         );
         if (controller.signal.aborted) return;
-        if (response.status === 401 || response.status === 403) {
-          setAccess('unavailable');
-          setSnapshot(null);
-          setError('');
-          return;
-        }
+        if (response.status === 401 || response.status === 403) return revoke();
         if (!response.ok) throw new Error('Could not load efforts');
         const result = (await response.json()) as EffortResponse;
         if (controller.signal.aborted) return;
