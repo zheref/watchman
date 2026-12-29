@@ -16,6 +16,8 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 export type EffortTool = 'gh' | 'git' | 'nen';
+/** A plain environment map; Next's `ProcessEnv` typing would demand NODE_ENV on every map. */
+export type ToolEnv = Readonly<Record<string, string | undefined>>;
 export type EffortCommand = (tool: EffortTool, args: string[], cwd?: string) => Promise<string>;
 
 /** Explicit per-tool overrides; when set, the named binary must be real or the tool is refused. */
@@ -75,7 +77,7 @@ export function realExecutable(
 }
 
 export interface ToolResolutionOptions {
-  env?: NodeJS.ProcessEnv;
+  env?: ToolEnv;
   platform?: NodeJS.Platform;
   known?: (tool: EffortTool, home: string | undefined) => string[];
 }
@@ -127,8 +129,8 @@ export function resetEffortTools(): void {
 export function childEnvironment(
   tool: EffortTool,
   tools: Readonly<Partial<Record<EffortTool, string | null>>>,
-  env: NodeJS.ProcessEnv = process.env,
-): NodeJS.ProcessEnv {
+  env: ToolEnv = process.env,
+): Record<string, string | undefined> {
   const git = tools.git;
   const path = [...(git ? [dirname(git)] : []), ...(env.PATH ?? '').split(delimiter)]
     .filter((entry, i, all) => entry && isAbsolute(entry) && all.indexOf(entry) === i)
@@ -273,7 +275,7 @@ export const command: EffortCommand = async (tool, args, cwd) => {
     const argv = tool === 'git' ? [...GIT_READ_ONLY_CONFIG, ...args] : args;
     const { stdout } = await exec(binary, argv, {
       cwd,
-      env,
+      env: env as NodeJS.ProcessEnv,
       timeout: 18_000,
       maxBuffer: 16 * 1024 * 1024,
       windowsHide: true,
