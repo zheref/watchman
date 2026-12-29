@@ -81,7 +81,7 @@ test('the Efforts surface uses one arrow cursor and hover tint; snapshot tiles k
   await search.clear();
 });
 
-test('a snapshot tile keeps its inner links reachable and opens its drill-down', async ({
+test('a snapshot tile keeps its inner links reachable above its stretched title link', async ({
   page,
 }) => {
   await page.goto('/');
@@ -95,11 +95,7 @@ test('a snapshot tile keeps its inner links reachable and opens its drill-down',
       return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
     }),
   ).toBe(true);
-  await page.evaluate(() =>
-    Promise.all(document.getAnimations().map((animation) => animation.finished)),
-  );
-  await page.locator('[data-tile-slot="flow"] [data-part="caption"]').click();
-  await expect(page).toHaveURL('/flow');
+  // Opening each drill-down from its tile is covered by dashboard.spec.ts.
 });
 
 test('pointer drag selects ordinary text and copies exactly that selection', async ({ page }) => {

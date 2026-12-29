@@ -264,7 +264,9 @@ describe('createLanRequestHandler', () => {
   });
 
   it('never delegates an authenticated request to the Next image optimizer', async () => {
-    const delegate = vi.fn((_req: IncomingMessage, res: ServerResponse) => res.end('image'));
+    const delegate = vi.fn((_req: IncomingMessage, res: ServerResponse) => {
+      res.end('image');
+    });
     const handler = createLanRequestHandler({
       locked: false,
       user: 'watchman',

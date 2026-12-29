@@ -67,6 +67,29 @@ async function noOverflow(page: Page) {
     await page.evaluate(() => document.documentElement.clientWidth),
   );
 }
+/** Resolves once the native scroll offset has stopped changing for several frames. */
+async function settledOffset(area: Locator) {
+  return area.evaluate(
+    (node) =>
+      new Promise<number>((resolve) => {
+        let last = node.scrollLeft;
+        let still = 0;
+        const tick = () => {
+          const now = node.scrollLeft;
+          still = now === last ? still + 1 : 0;
+          last = now;
+          if (still >= 6) resolve(now);
+          else requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      }),
+  );
+}
+/** Sets an offset directly (no smooth scrolling or wheel momentum) and returns where it settled. */
+async function scrollToOffset(area: Locator, left: number) {
+  await area.evaluate((node, left) => node.scrollTo({ left, behavior: 'instant' }), left);
+  return settledOffset(area);
+}
 async function wheelTo(area: Locator, page: Page, direction: 1 | -1) {
   await area.hover();
   await page.mouse.wheel(direction * 100000, 0);
@@ -99,10 +122,12 @@ async function checkEdges(page: Page, area: Locator, items: Locator) {
   });
   expect(Math.max(...gaps)).toBeLessThan(1);
   await noOverflow(page);
-  await wheelTo(area, page, 1);
+  // Geometry is measured at offsets set directly; native wheel input has its own test below.
+  const max = await area.evaluate((node) => node.scrollWidth - node.clientWidth);
+  expect(await scrollToOffset(area, max)).toBeCloseTo(max, 0);
   await expect.poll(async () => (await bounds(items.last())).right).toBeCloseTo(width - inset, 0);
   await noOverflow(page);
-  await wheelTo(area, page, -1);
+  expect(await scrollToOffset(area, 0)).toBe(0);
   await noOverflow(page);
 }
 
@@ -149,17 +174,15 @@ test('family ordering resets strips while effort sorting and mounted tiles survi
   const panorama = page.getByRole('region', {
     name: 'Efforts grouped by family',
   });
+  // Set the offsets directly: a wheel's native momentum would race the sort assertions.
+  const offsets: number[] = [];
   for (const area of [strip, panorama]) {
-    await area.hover();
-    await page.mouse.wheel(155, 0);
-    await expect.poll(() => area.evaluate((node) => node.scrollLeft)).toBeGreaterThan(0);
+    offsets.push(await scrollToOffset(area, 155));
+    expect(offsets.at(-1)).toBeGreaterThan(0);
   }
-  const offsets = await Promise.all(
-    [strip, panorama].map((area) => area.evaluate((node) => node.scrollLeft)),
-  );
   await page.getByRole('combobox', { name: 'Sort efforts', exact: true }).selectOption('title');
-  expect(await strip.evaluate((node) => node.scrollLeft)).toBe(offsets[0]);
-  expect(await panorama.evaluate((node) => node.scrollLeft)).toBe(offsets[1]);
+  expect(await settledOffset(strip)).toBe(offsets[0]);
+  expect(await settledOffset(panorama)).toBe(offsets[1]);
   await page.getByRole('combobox', { name: 'Sort project families' }).selectOption('name');
   await expect.poll(() => strip.evaluate((node) => node.scrollLeft)).toBe(0);
   await expect.poll(() => panorama.evaluate((node) => node.scrollLeft)).toBe(0);
@@ -281,15 +304,20 @@ test('native wheel moves project and panorama strips in both directions away fro
   await page.getByRole('button', { name: 'Family panorama' }).click();
   for (const label of ['Project families', 'Efforts grouped by family']) {
     const area = page.getByRole('region', { name: label });
+    const max = await area.evaluate((node) => node.scrollWidth - node.clientWidth);
     await area.hover();
+    // Each wheel must finish its native scroll before the next one is measured or reversed.
     await page.mouse.wheel(300, 0);
     await expect.poll(() => area.evaluate((node) => node.scrollLeft)).toBeGreaterThan(0);
-    const start = await area.evaluate((node) => node.scrollLeft);
+    const start = await settledOffset(area);
+    expect(start).toBeLessThan(max);
     await page.mouse.wheel(80, 0);
     await expect.poll(() => area.evaluate((node) => node.scrollLeft)).toBeGreaterThan(start);
-    const moved = await area.evaluate((node) => node.scrollLeft);
+    const moved = await settledOffset(area);
+    expect(moved).toBeGreaterThan(start);
     await page.mouse.wheel(-80, 0);
     await expect.poll(() => area.evaluate((node) => node.scrollLeft)).toBeLessThan(moved);
+    expect(await settledOffset(area)).toBeLessThan(moved);
   }
 });
 

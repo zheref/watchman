@@ -1,6 +1,5 @@
 import { DAY_MS, describeAge, formatAsOf, toMillis } from '@watchman/core';
 import type { ReactNode } from 'react';
-import { chakra } from '@chakra-ui/react';
 import { PageShell, PivotHeader } from '@/components/metro';
 import type { DashboardData } from '@/lib/dashboard-data';
 import { Badge, Notice, StatusBar } from './parts';
@@ -51,7 +50,7 @@ export function EffortsShell({ children }: { children: ReactNode }) {
       header={<DashboardPivot view="efforts" title="efforts" />}
       footer={<>Read-only. Effort data is collected live; nothing here writes or launches work.</>}
     >
-      <chakra.div data-interaction-surface="efforts">{children}</chakra.div>
+      <div data-interaction-surface="efforts">{children}</div>
     </PageShell>
   );
 }
