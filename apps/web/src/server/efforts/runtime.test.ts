@@ -1,27 +1,36 @@
+import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
   lstatSync,
+  mkdirSync,
   mkdtempSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { delimiter, join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   assertReadOnlyCommand,
+  bindGitForChildren,
   boundedText,
   childEnvironment,
+  command,
+  effortGitBinding,
   effortLevel,
   isFullObjectId,
   isXcrunShim,
   modelName,
   realExecutable,
+  resetEffortTools,
+  resolveEffortTools,
   resolveTool,
   surfaceName,
+  verifyGitBinding,
 } from './runtime';
 
 const OID = 'a'.repeat(40);
@@ -107,9 +116,10 @@ describe('real collector binaries', () => {
     dirs.push(dir);
     return dir;
   };
-  const binary = (dir: string, name: string, body: string, mode = 0o755) => {
+  // Fixtures carry an ELF header: only native executables are accepted as collector tools.
+  const binary = (dir: string, name: string, body: string, mode = 0o755, native = true) => {
     const path = join(dir, name);
-    writeFileSync(path, body);
+    writeFileSync(path, native ? `\x7fELF${body}` : body);
     chmodSync(path, mode);
     return path;
   };
@@ -182,6 +192,20 @@ describe('real collector binaries', () => {
     expect(resolveTool('nen', opts(shim))).toBeUndefined();
   });
 
+  it('refuses an interpreted wrapper, which could itself run git by name', () => {
+    const dir = scratch();
+    const wrapper = binary(dir, 'git-wrapper', '#!/bin/sh\nexec git "$@"\n', 0o755, false);
+    expect(realExecutable(wrapper, 'linux', true)).toBeUndefined();
+    expect(realExecutable(wrapper, 'linux')).toBe(wrapper);
+    expect(
+      resolveTool('git', {
+        env: { WATCHMAN_GIT_BIN: wrapper },
+        platform: 'linux',
+        known: () => [],
+      }),
+    ).toBeUndefined();
+  });
+
   it('returns nothing when only shims exist', () => {
     const dir = scratch();
     binary(dir, 'git', 'libxcselect');
@@ -190,13 +214,27 @@ describe('real collector binaries', () => {
     );
   });
 
-  it('puts the real git first on a child PATH and pins pagers and prompts off', () => {
+  it('puts the git binding first on a child PATH and pins pagers, prompts and traces off', () => {
     const env = childEnvironment(
       'nen',
       { git: '/opt/real/bin/git', nen: '/opt/nen/bin/nen' },
       { PATH: '/usr/bin:/opt/real/bin:relative', HOME: '/home/u', GH_TOKEN: 'not-for-nen' },
+      '/private/bound',
     );
-    expect(env.PATH).toBe('/opt/real/bin:/usr/bin');
+    expect(env.PATH).toBe('/private/bound:/usr/bin:/opt/real/bin');
+    expect(env).toMatchObject({ GIT_TRACE: '0', GIT_TRACE2: '0', GIT_TRACE2_EVENT: '0' });
+    expect(env.GIT_TRACE2_PERF).toBe('0');
+    expect(Number(env.GIT_CONFIG_COUNT)).toBeGreaterThan(0);
+    const pinned = Array.from({ length: Number(env.GIT_CONFIG_COUNT) }, (_, i) => [
+      env[`GIT_CONFIG_KEY_${i}`],
+      env[`GIT_CONFIG_VALUE_${i}`],
+    ]);
+    expect(pinned).toContainEqual(['trace2.eventTarget', '0']);
+    expect(pinned).toContainEqual(['core.fsmonitor', 'false']);
+    // A direct git read gets no binding: it is started by absolute path.
+    expect(childEnvironment('git', { git: '/opt/real/bin/git' }, { PATH: '/usr/bin' }).PATH).toBe(
+      '/usr/bin',
+    );
     expect(env.WATCHMAN_GIT_BIN).toBe('/opt/real/bin/git');
     expect(env.GH_TOKEN).toBeUndefined();
     expect(env).toMatchObject({
@@ -206,6 +244,125 @@ describe('real collector binaries', () => {
       GH_PROMPT_DISABLED: '1',
     });
   });
+});
+
+describe('git binding for children that run git by name', () => {
+  const dirs: string[] = [];
+  const scratch = () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'watchman-bind-')));
+    dirs.push(dir);
+    return dir;
+  };
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    resetEffortTools();
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  // A real native binary whose name is not `git`, as a supported override may be: `echo`
+  // stands in for the verified git, behind a link that is not called git either.
+  const customGit = () => {
+    const path = join(scratch(), 'git-2.99-custom');
+    symlinkSync('/bin/echo', path);
+    return path;
+  };
+
+  it('binds `git` to a WATCHMAN_GIT_BIN whose basename is not git, ahead of /usr/bin', () => {
+    const override = customGit();
+    const git = resolveTool('git', { env: { WATCHMAN_GIT_BIN: override }, known: () => [] });
+    expect(git).toBe(realpathSync(override));
+    expect(git!.endsWith('/git')).toBe(false);
+    const root = scratch();
+    const dir = bindGitForChildren(git!, root)!;
+    expect(dir).toBeTruthy();
+    expect(readdirSync(dir)).toEqual(['git']);
+    expect(lstatSync(dir).mode & 0o077).toBe(0);
+    expect(verifyGitBinding(dir, git!)).toBe(true);
+
+    const env = childEnvironment('nen', { git }, { PATH: `/usr/bin${delimiter}/bin` }, dir);
+    const path = env.PATH!.split(delimiter);
+    expect(path[0]).toBe(dir);
+    expect(path.indexOf('/usr/bin')).toBeGreaterThan(0);
+    const out = execFileSync('/bin/sh', ['-c', 'command -v git; git bound-to-verified'], {
+      env: env as NodeJS.ProcessEnv,
+      encoding: 'utf8',
+    });
+    expect(out.trim().split('\n')).toEqual([join(dir, 'git'), 'bound-to-verified']);
+  });
+
+  it('notices a tampered binding and refuses an unbindable git', () => {
+    const git = realpathSync(customGit());
+    const dir = bindGitForChildren(git, scratch())!;
+    chmodSync(join(dir, 'git'), 0o700);
+    writeFileSync(join(dir, 'git'), '#!/bin/sh\nexec /usr/bin/git "$@"\n');
+    expect(verifyGitBinding(dir, git)).toBe(false);
+    expect(verifyGitBinding(dir, '/elsewhere/git')).toBe(false);
+    expect(bindGitForChildren('relative/git', scratch())).toBeUndefined();
+    expect(bindGitForChildren('/bad\nname/git', scratch())).toBeUndefined();
+    expect(effortGitBinding({ git: null })).toBeNull();
+  });
+
+  it('declines nen collection when git cannot be bound', async () => {
+    vi.stubEnv('WATCHMAN_GIT_BIN', join(scratch(), 'missing-git'));
+    vi.stubEnv('WATCHMAN_NEN_BIN', customGit());
+    resetEffortTools();
+    expect(resolveEffortTools().git).toBeNull();
+    await expect(command('nen', ['phase', 'list', '--repo', '/x', '--json'])).rejects.toThrow(
+      /git could not be bound/,
+    );
+  });
+});
+
+describe('git trace targets', () => {
+  const git = resolveTool('git');
+  let home = '';
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    resetEffortTools();
+    if (home) rmSync(home, { recursive: true, force: true });
+  });
+
+  it.runIf(!!git)(
+    'writes no Trace2 or legacy trace file, directly or from a git nested under nen',
+    async () => {
+      home = realpathSync(mkdtempSync(join(tmpdir(), 'watchman-trace-')));
+      const repo = join(home, 'repo');
+      mkdirSync(repo);
+      const plain = { HOME: home, PATH: '/usr/bin:/bin', GIT_TRACE2: '0' };
+      execFileSync(git!, ['init', '-q'], { cwd: repo, env: plain });
+      const traces = join(home, 'traces');
+      mkdirSync(traces);
+      writeFileSync(
+        join(home, '.gitconfig'),
+        ['[trace2]', 'normal', 'event', 'perf']
+          .map((kind, i) => (i ? `\t${kind}Target = ${join(traces, kind)}` : kind))
+          .join('\n') + '\n',
+      );
+      // Control: the configured targets are honoured by an unprotected git.
+      execFileSync(git!, ['rev-parse', '--git-dir'], {
+        cwd: repo,
+        env: { HOME: home, PATH: '/usr/bin:/bin' },
+      });
+      expect(readdirSync(traces).length).toBeGreaterThan(0);
+      rmSync(traces, { recursive: true });
+      mkdirSync(traces);
+
+      vi.stubEnv('HOME', home);
+      vi.stubEnv('WATCHMAN_GIT_BIN', git!);
+      vi.stubEnv('GIT_TRACE', join(traces, 'legacy'));
+      vi.stubEnv('GIT_TRACE2_EVENT', join(traces, 'env-event'));
+      resetEffortTools();
+      await command('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], repo);
+      const tools = resolveEffortTools();
+      const binding = effortGitBinding(tools);
+      expect(binding).toBeTruthy();
+      execFileSync('/bin/sh', ['-c', 'git rev-parse --git-dir'], {
+        cwd: repo,
+        env: childEnvironment('nen', tools, process.env, binding) as NodeJS.ProcessEnv,
+      });
+      expect(readdirSync(traces)).toEqual([]);
+    },
+  );
 });
 
 describe('structured metadata allowlists', () => {

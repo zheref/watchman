@@ -5,12 +5,18 @@ import {
   accessSync,
   closeSync,
   constants,
+  lstatSync,
+  mkdtempSync,
   openSync,
+  readFileSync,
   readSync,
   realpathSync,
+  rmSync,
   statSync,
+  writeFileSync,
 } from 'node:fs';
 import { open, readdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -60,16 +66,42 @@ export function isXcrunShim(path: string, platform: NodeJS.Platform = process.pl
   }
 }
 
-/** The candidate's real path when it is an absolute, executable regular file and not a shim. */
+/** Mach-O (thin, either byte order, 32/64-bit), universal (fat) and ELF magic numbers. */
+const NATIVE_MAGIC = [
+  0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xbebafeca, 0x7f454c46,
+];
+
+/**
+ * True when the file is a native executable image rather than an interpreted wrapper. A `#!`
+ * script (or any other text) could itself run `git` by name and reach the xcrun shim, so only a
+ * compiled binary is ever accepted as a collector tool. The file is only read, never executed.
+ */
+export function isNativeExecutable(path: string): boolean {
+  const fd = openSync(path, constants.O_RDONLY);
+  try {
+    const head = Buffer.alloc(4);
+    return readSync(fd, head, 0, 4, 0) === 4 && NATIVE_MAGIC.includes(head.readUInt32BE(0));
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * The candidate's real path when it is an absolute, executable regular file and not a shim.
+ * With `native` (always, for git), scripts and other interpreted wrappers are refused too: a
+ * wrapper could run `git` by name, or `/usr/bin/git`, and reach the shim itself.
+ */
 export function realExecutable(
   candidate: string,
   platform: NodeJS.Platform = process.platform,
+  native = false,
 ): string | undefined {
   if (!candidate || !isAbsolute(candidate)) return undefined;
   try {
     const real = realpathSync(candidate);
     if (!statSync(real).isFile()) return undefined;
     accessSync(real, constants.X_OK);
+    if (native && !isNativeExecutable(real)) return undefined;
     return isXcrunShim(real, platform) ? undefined : real;
   } catch {
     return undefined;
@@ -85,7 +117,7 @@ export interface ToolResolutionOptions {
 /**
  * Resolve one collector tool to an absolute real binary, never by bare name. Order: explicit
  * override (which must be real — an invalid override refuses the tool rather than falling back),
- * known install locations, then PATH with shims skipped.
+ * known install locations, then PATH with shims skipped. git must be a native binary.
  */
 export function resolveTool(
   tool: EffortTool,
@@ -95,44 +127,142 @@ export function resolveTool(
     known = knownToolLocations,
   }: ToolResolutionOptions = {},
 ): string | undefined {
+  const native = tool === 'git';
   const override = env[TOOL_OVERRIDES[tool]];
-  if (override) return realExecutable(override, platform);
+  if (override) return realExecutable(override, platform, native);
   const fromPath = (env.PATH ?? '')
     .split(delimiter)
     .filter((entry) => isAbsolute(entry))
     .map((entry) => join(entry, tool));
   for (const candidate of [...known(tool, env.HOME), ...fromPath]) {
-    const real = realExecutable(candidate, platform);
+    const real = realExecutable(candidate, platform, native);
     if (real) return real;
   }
   return undefined;
 }
 
+export type EffortTools = Readonly<Partial<Record<EffortTool, string | null>>>;
+
 let resolvedTools: Partial<Record<EffortTool, string | null>> = {};
+let boundGit: { git: string; dir: string | null } | undefined;
 
 /** Resolve (once) every collector tool; called at server start, before any request is handled. */
-export function resolveEffortTools(): Readonly<Partial<Record<EffortTool, string | null>>> {
+export function resolveEffortTools(): EffortTools {
   for (const tool of ['git', 'gh', 'nen'] as const)
     if (!(tool in resolvedTools)) resolvedTools[tool] = resolveTool(tool) ?? null;
   return resolvedTools;
 }
 
-/** Test seam: forget the memoised resolution. */
+/** Test seam: forget the memoised resolution and remove any git binding it created. */
 export function resetEffortTools(): void {
   resolvedTools = {};
+  if (boundGit?.dir) rmSync(boundGit.dir, { recursive: true, force: true });
+  boundGit = undefined;
+}
+
+function quoteForShell(value: string): string {
+  return `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
+function gitWrapper(git: string): string {
+  return `#!/bin/sh\nexec ${quoteForShell(git)} "$@"\n`;
 }
 
 /**
- * The minimal environment a collector child runs with. PATH starts with the resolved real git's
- * directory so a child (nen, gh) that runs `git` by name reaches the real binary before any shim.
+ * Bind the name `git`, for children that run it by name (nen, gh), to the one verified git.
+ *
+ * A private directory (mode 0700, owned by this process) receives a single file literally named
+ * `git` that `exec`s the verified binary by absolute path, so whatever WATCHMAN_GIT_BIN's file is
+ * called, a child's `git` lookup lands on that binary and never on `/usr/bin/git`. A wrapper,
+ * not a symlink or hard link: Apple's git derives its exec-path from the path it was started by,
+ * and through a link it looks inside the selected Xcode instead. The binding is re-verified
+ * (owner, mode, type, bytes) before use; undefined means it could not be established, and the
+ * caller must then not run a child that would look `git` up by name.
+ */
+export function bindGitForChildren(git: string, root: string = tmpdir()): string | undefined {
+  if (!isAbsolute(git) || /[\0\n\r]/.test(git)) return undefined;
+  let dir: string | undefined;
+  try {
+    // The wrapper's interpreter must itself be a real binary, never a shim.
+    if (!realExecutable('/bin/sh', process.platform, true)) return undefined;
+    dir = realpathSync(mkdtempSync(join(root, 'watchman-git-')));
+    const path = join(dir, 'git');
+    writeFileSync(path, gitWrapper(git), { flag: 'wx', mode: 0o500 });
+    if (verifyGitBinding(dir, git)) return dir;
+  } catch {
+    // Fall through: the binding is refused and nothing is left behind.
+  }
+  if (dir) rmSync(dir, { recursive: true, force: true });
+  return undefined;
+}
+
+/** True when `dir` is still exactly the private binding made for `git`. */
+export function verifyGitBinding(dir: string, git: string): boolean {
+  try {
+    const uid = process.getuid?.();
+    const folder = lstatSync(dir);
+    const file = lstatSync(join(dir, 'git'));
+    return (
+      folder.isDirectory() &&
+      file.isFile() &&
+      (uid === undefined || (folder.uid === uid && file.uid === uid)) &&
+      (folder.mode & 0o077) === 0 &&
+      (file.mode & 0o222) === 0 &&
+      readFileSync(join(dir, 'git'), 'utf8') === gitWrapper(git)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** The (memoised) git binding directory for the resolved git, or null when none is possible. */
+export function effortGitBinding(tools: EffortTools = resolveEffortTools()): string | null {
+  const git = tools.git;
+  if (!git) return null;
+  if (boundGit?.git !== git || (boundGit.dir && !verifyGitBinding(boundGit.dir, git))) {
+    if (boundGit?.dir) rmSync(boundGit.dir, { recursive: true, force: true });
+    const dir = bindGitForChildren(git) ?? null;
+    boundGit = { git, dir };
+    if (dir) process.once('exit', () => rmSync(dir, { recursive: true, force: true }));
+  }
+  return boundGit.dir;
+}
+
+/**
+ * Trace targets disabled for every git a collector read starts, directly or nested under nen or
+ * gh. The environment wins over system and global `trace2.*Target` settings, and the legacy
+ * GIT_TRACE* variables are pinned off too, so an ordinary read never creates or appends a file.
+ */
+export const GIT_TRACE_OFF: Readonly<Record<string, string>> = {
+  GIT_TRACE: '0',
+  GIT_TRACE2: '0',
+  GIT_TRACE2_EVENT: '0',
+  GIT_TRACE2_PERF: '0',
+  GIT_TRACE_PACKET: '0',
+  GIT_TRACE_PACKFILE: '0',
+  GIT_TRACE_PACK_ACCESS: '0',
+  GIT_TRACE_PERFORMANCE: '0',
+  GIT_TRACE_SETUP: '0',
+  GIT_TRACE_SHALLOW: '0',
+  GIT_TRACE_CURL: '0',
+  GIT_TRACE_REFS: '0',
+  GIT_TRACE_FSMONITOR: '0',
+};
+
+/**
+ * The minimal environment a collector child runs with. For nen and gh, PATH starts with the
+ * private git binding so a `git` they run by name reaches the verified binary before any shim;
+ * nen is never started without that binding (see `command`).
  */
 export function childEnvironment(
   tool: EffortTool,
-  tools: Readonly<Partial<Record<EffortTool, string | null>>>,
+  tools: EffortTools,
   env: ToolEnv = process.env,
+  gitBinding: string | null = null,
 ): Record<string, string | undefined> {
   const git = tools.git;
-  const path = [...(git ? [dirname(git)] : []), ...(env.PATH ?? '').split(delimiter)]
+  const bound = tool !== 'git' && gitBinding ? [gitBinding] : [];
+  const path = [...bound, ...(env.PATH ?? '').split(delimiter)]
     .filter((entry, i, all) => entry && isAbsolute(entry) && all.indexOf(entry) === i)
     .join(delimiter);
   return {
@@ -164,9 +294,24 @@ export function childEnvironment(
     PAGER: 'cat',
     GIT_ASKPASS: '',
     SSH_ASKPASS: '',
+    ...GIT_TRACE_OFF,
+    // The same pinned configuration reaches every nested git a child starts.
+    ...gitConfigEnvironment(),
     // Tell children that honour it which git is the real one.
     ...(git ? { WATCHMAN_GIT_BIN: git } : {}),
   };
+}
+
+function gitConfigEnvironment(): Record<string, string> {
+  const pairs: string[] = [];
+  for (let i = 1; i < GIT_READ_ONLY_CONFIG.length; i += 2) pairs.push(GIT_READ_ONLY_CONFIG[i]!);
+  const env: Record<string, string> = { GIT_CONFIG_COUNT: String(pairs.length) };
+  pairs.forEach((pair, i) => {
+    const at = pair.indexOf('=');
+    env[`GIT_CONFIG_KEY_${i}`] = pair.slice(0, at);
+    env[`GIT_CONFIG_VALUE_${i}`] = pair.slice(at + 1);
+  });
+  return env;
 }
 
 export async function inBatches<T, R>(
@@ -197,6 +342,13 @@ const GIT_READ_ONLY_CONFIG = [
   'fetch.recurseSubmodules=false',
   '-c',
   'protocol.allow=never',
+  // Trace2 targets from system or global config are switched off here as well as in the env.
+  '-c',
+  'trace2.normalTarget=0',
+  '-c',
+  'trace2.eventTarget=0',
+  '-c',
+  'trace2.perfTarget=0',
 ];
 
 const FULL_OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -271,7 +423,11 @@ export const command: EffortCommand = async (tool, args, cwd) => {
     const tools = resolveEffortTools();
     const binary = tools[tool];
     if (!binary) throw new Error(`${tool} is unavailable: no real executable was found`);
-    const env = childEnvironment(tool, tools);
+    const binding = tool === 'git' ? null : effortGitBinding(tools);
+    // nen runs git by name; without a verified binding that lookup could reach the xcrun shim.
+    if (tool === 'nen' && !binding)
+      throw new Error('nen is unavailable: git could not be bound to a verified binary');
+    const env = childEnvironment(tool, tools, process.env, binding);
     const argv = tool === 'git' ? [...GIT_READ_ONLY_CONFIG, ...args] : args;
     const { stdout } = await exec(binary, argv, {
       cwd,
