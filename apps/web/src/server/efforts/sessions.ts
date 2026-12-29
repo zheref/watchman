@@ -349,7 +349,9 @@ async function grokSessions(home: string, context: SessionContext): Promise<Effo
     const activity = new Map<string, { first: string; last: string }>();
     const info = await directFile(history);
     if (!info) return [];
-    for (const row of records(await boundedText(history, MAX_BYTES, true))) {
+    // Re-vetted after the open, as for Codex and Claude logs: a swapped directory is never read.
+    const text = await boundedText(history, MAX_BYTES, true, () => directFile(history));
+    for (const row of records(text)) {
       const at = timestamp(row.timestamp);
       if (!at || typeof row.session_id !== 'string' || !UUID.test(row.session_id)) continue;
       const id = row.session_id.toLowerCase();
@@ -387,7 +389,9 @@ async function antigravitySessions(home: string, context: SessionContext): Promi
   const info = await directFile(index);
   if (!info) return [];
   if (info.size > MAX_BYTES) throw new Error('Antigravity session index is too large.');
-  const conversations = object(JSON.parse(await boundedText(index, MAX_BYTES)));
+  const text = await boundedText(index, MAX_BYTES, false, () => directFile(index));
+  if (!text) return [];
+  const conversations = object(JSON.parse(text));
   const candidates = Object.entries(conversations).flatMap(([path, id]) => {
     const root = checkoutRoot(context, path, true);
     return root && typeof id === 'string' && UUID.test(id) ? [{ root, id }] : [];

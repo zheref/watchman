@@ -1,8 +1,27 @@
-import { mkdtemp, mkdir, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseSession, privateSessions } from './sessions';
+
+// A seam just before each bounded open, so a test can swap a parent directory for a symlink
+// after the reader's path checks have passed: the race the post-open identity check closes.
+const hooks = vi.hoisted(() => ({
+  beforeOpen: undefined as ((path: string) => Promise<void>) | undefined,
+}));
+vi.mock('./runtime', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./runtime')>();
+  return {
+    ...actual,
+    boundedText: async (...args: Parameters<typeof actual.boundedText>) => {
+      await hooks.beforeOpen?.(args[0]);
+      return actual.boundedText(...args);
+    },
+  };
+});
+afterEach(() => {
+  hooks.beforeOpen = undefined;
+});
 
 const id = '01234567-89ab-cdef-8901-23456789abcd';
 const at = '2026-12-09T13:00:00.000Z';
@@ -337,5 +356,64 @@ describe('metadata-only private sessions', () => {
     expect(parsed('main', 'main')?.verifiedSessionBranch).toBeUndefined();
     expect(parsed('feature', 'main')?.path).toBeUndefined();
     expect(parsed('feature', 'feature')?.verifiedSessionBranch).toBe(true);
+  });
+
+  it('never reads a Grok history or Antigravity index through a directory swapped after its check', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'efforts-swap-'));
+    const home = await realpath(temp);
+    try {
+      const primary = {
+        ...repo,
+        path: join(home, 'watchman'),
+        branch: 'main',
+        defaultBranch: 'main',
+      };
+      await mkdir(join(primary.path, '.git'), { recursive: true });
+      const decoyId = 'd1234567-89ab-cdef-8901-23456789abcd';
+      const now = new Date(Date.now() + 2_000).toISOString();
+      const grokDir = join(home, '.grok', 'sessions', primary.path.replaceAll('/', '%2F'));
+      const agy = join(home, '.gemini', 'antigravity-cli');
+      const decoy = join(home, 'decoy');
+      await mkdir(grokDir, { recursive: true });
+      await mkdir(join(agy, 'cache'), { recursive: true });
+      await mkdir(join(agy, 'conversations'), { recursive: true });
+      await mkdir(join(decoy, 'grok'), { recursive: true });
+      await mkdir(join(decoy, 'cache'), { recursive: true });
+      await writeFile(
+        join(grokDir, 'prompt_history.jsonl'),
+        lines({ session_id: id, timestamp: now }),
+      );
+      await writeFile(join(agy, 'cache', 'last_conversations.json'), JSON.stringify({}));
+      await writeFile(join(agy, 'conversations', decoyId + '.db'), 'db');
+      // What a swapped directory would expose: a session and an index the owner never kept here.
+      await writeFile(
+        join(decoy, 'grok', 'prompt_history.jsonl'),
+        lines({ session_id: decoyId, timestamp: now }),
+      );
+      await writeFile(
+        join(decoy, 'cache', 'last_conversations.json'),
+        JSON.stringify({ [primary.path]: decoyId }),
+      );
+
+      const swaps: string[] = [];
+      hooks.beforeOpen = async (path) => {
+        const parent = dirname(path);
+        const target = parent === grokDir ? join(decoy, 'grok') : join(decoy, 'cache');
+        if (parent !== grokDir && parent !== join(agy, 'cache')) return;
+        await rename(parent, `${parent}.moved`);
+        await symlink(target, parent);
+        swaps.push(parent);
+      };
+      const result = await privateSessions(home, new Date(now), [primary], {
+        roots: [primary],
+        failures: 0,
+        efforts: [],
+      });
+      expect(swaps.sort()).toEqual([grokDir, join(agy, 'cache')].sort());
+      expect(JSON.stringify(result)).not.toContain(decoyId);
+      expect(result.efforts).toEqual([]);
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
   });
 });
