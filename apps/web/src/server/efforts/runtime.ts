@@ -25,9 +25,90 @@ export async function inBatches<T, R>(
   return result;
 }
 
+/** Git config pinned on every invocation so a read can never run a hook, fetch, or verifier. */
+const GIT_READ_ONLY_CONFIG = [
+  '-c',
+  'log.showSignature=false',
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  'core.untrackedCache=false',
+  '-c',
+  'gc.auto=0',
+  '-c',
+  'maintenance.auto=false',
+  '-c',
+  'fetch.recurseSubmodules=false',
+  '-c',
+  'protocol.allow=never',
+];
+
+const FULL_OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/** True for a full SHA-1 or SHA-256 object name, the only revision `git show` accepts here. */
+export function isFullObjectId(value: string): boolean {
+  return FULL_OBJECT_ID.test(value);
+}
+
+function sameArgs(args: readonly string[], expected: readonly string[]): boolean {
+  return args.length === expected.length && args.every((arg, i) => arg === expected[i]);
+}
+
+/**
+ * The complete set of external reads the Efforts collector may run. Anything else is refused
+ * before a process starts, so no git, gh or nen invocation can write, fetch or launch a helper.
+ */
+export function assertReadOnlyCommand(tool: 'gh' | 'git' | 'nen', args: readonly string[]): void {
+  const refuse = (): never => {
+    throw new Error(`refused non-read-only ${tool} invocation`);
+  };
+  if (tool === 'git') {
+    const [verb] = args;
+    if (verb === 'for-each-ref') {
+      if (args.length !== 3 || !args[1]!.startsWith('--format=') || args[2] !== 'refs/heads')
+        refuse();
+      return;
+    }
+    if (sameArgs(args, ['worktree', 'list', '--porcelain', '-z'])) return;
+    if (sameArgs(args, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'])) return;
+    if (sameArgs(args, ['rev-parse', '--path-format=absolute', '--git-common-dir'])) return;
+    if (sameArgs(args, ['config', '--get', 'remote.origin.url'])) return;
+    if (
+      args.length === 5 &&
+      sameArgs(args.slice(0, 4), ['show', '-s', '--no-show-signature', '--format=%cI']) &&
+      isFullObjectId(args[4]!)
+    )
+      return;
+    refuse();
+  }
+  if (tool === 'gh') {
+    if (args[0] !== 'api' || args[1] !== 'graphql') refuse();
+    const rest = args.slice(2);
+    const queries = rest.filter((arg) => arg.startsWith('query='));
+    if (queries.length !== 1) refuse();
+    const query = queries[0]!.slice('query='.length).trimStart();
+    // Only GraphQL reads: an anonymous selection set or a `query` operation, never a mutation.
+    if (
+      !(query.startsWith('{') || /^query\b/.test(query)) ||
+      /(?:^|\})\s*(?:mutation|subscription)\b/.test(query)
+    )
+      refuse();
+    const allowed = new Set(['--hostname', 'github.com', '--paginate', '--slurp', '-f']);
+    if (rest.some((arg) => !arg.startsWith('query=') && !allowed.has(arg))) refuse();
+    return;
+  }
+  if (
+    args.length === 5 &&
+    sameArgs([args[0]!, args[1]!, args[2]!, args[4]!], ['phase', 'list', '--repo', '--json'])
+  )
+    return;
+  refuse();
+}
+
 let running = 0;
 const waiting: (() => void)[] = [];
 export const command: EffortCommand = async (tool, args, cwd) => {
+  assertReadOnlyCommand(tool, args);
   if (running < 8) running += 1;
   else await new Promise<void>((resolve) => waiting.push(resolve));
   try {
@@ -47,10 +128,19 @@ export const command: EffortCommand = async (tool, args, cwd) => {
           }
         : {}),
       GH_PROMPT_DISABLED: '1',
+      GH_NO_UPDATE_NOTIFIER: '1',
+      GH_NO_EXTENSION_UPDATE_NOTIFIER: '1',
+      GH_SPINNER_DISABLED: '1',
       GIT_TERMINAL_PROMPT: '0',
       GIT_OPTIONAL_LOCKS: '0',
+      // A partial clone must never lazily fetch (and write) missing objects during a read.
+      GIT_NO_LAZY_FETCH: '1',
+      GIT_NO_REPLACE_OBJECTS: '1',
+      GIT_ASKPASS: '',
+      SSH_ASKPASS: '',
     };
-    const { stdout } = await exec(tool, args, {
+    const argv = tool === 'git' ? [...GIT_READ_ONLY_CONFIG, ...args] : args;
+    const { stdout } = await exec(tool, argv, {
       cwd,
       env,
       timeout: 18_000,

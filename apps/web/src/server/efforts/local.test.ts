@@ -22,10 +22,11 @@ const repo = {
   path: '/code/watchman',
   defaultBranch: 'main',
 };
+const HEAD = 'abc123'.padEnd(40, '0');
 const wt = (path: string, branch?: string, added = '') =>
   [
     `worktree ${path}`,
-    'HEAD abc123',
+    `HEAD ${HEAD}`,
     branch ? `branch refs/heads/${branch}` : 'detached',
     ...(added ? [added] : []),
   ].join('\0') + '\0\0';
@@ -39,8 +40,8 @@ describe('local Git evidence', () => {
         'worktree /bare\0bare\0\0',
     );
     expect(result).toEqual([
-      { path: '/code/primary tree', head: 'abc123', branch: 'main', locked: false },
-      { path: '/code/linked', head: 'abc123', branch: 'codex/feature', locked: true },
+      { path: '/code/primary tree', head: HEAD, branch: 'main', locked: false },
+      { path: '/code/linked', head: HEAD, branch: 'codex/feature', locked: true },
     ]);
   });
 

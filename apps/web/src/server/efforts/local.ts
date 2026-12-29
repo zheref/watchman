@@ -10,6 +10,7 @@ import {
   boundedText,
   directory,
   inBatches,
+  isFullObjectId,
   object,
   redactedText,
   timestamp,
@@ -174,10 +175,16 @@ export async function localGit(
         const branch = branches.find(({ ref }) => ref === tree.branch);
         const [updated, managedContainer] = await Promise.all([
           branch?.updatedAt ??
-            run('git', ['show', '-s', '--format=%cI', tree.head], repo.path).then(
-              (value) => timestamp(value.trim()),
-              () => undefined,
-            ),
+            (isFullObjectId(tree.head)
+              ? run(
+                  'git',
+                  ['show', '-s', '--no-show-signature', '--format=%cI', tree.head],
+                  repo.path,
+                ).then(
+                  (value) => timestamp(value.trim()),
+                  () => undefined,
+                )
+              : undefined),
           tree === worktrees[0] ? undefined : detachedManagedContainer(tree, repo, managedRoot),
         ]);
         if (!updated) continue;
