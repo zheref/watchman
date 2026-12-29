@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest, type RequestOptions } from 'node:https';
@@ -11,25 +11,70 @@ import { checkServerIdentity } from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { EffortResponse } from '@/lib/efforts';
+import { resolveTool } from './runtime';
 
 /**
  * The production auth-to-data boundary, end to end and with no substituted layer: the real LAN
  * gateway (serve → server) delegating through the real Next adapter (`defaultPrepareNext`, the
  * same `next()` request handler the LaunchAgent runs) to the compiled `/api/efforts` and
  * `/api/efforts/access` routes, whose real effort reader runs real child processes. The only
- * fixtures are the data sources: git, gh and nen are small executables selected through the
- * production WATCHMAN_*_BIN overrides, the code root and HOME are a temporary directory holding
- * a private Codex session, and the TLS material is generated here. The real lan.env and TLS
- * files are never read.
+ * fixtures are the data sources: git is the real (verified) git over a real fixture repository,
+ * gh and nen are small executables selected through the production WATCHMAN_*_BIN overrides,
+ * the code root and HOME are a temporary directory holding a private Codex session, and the TLS
+ * material is generated here. The real lan.env and TLS files are never read.
  *
- * The compiled app comes from `next build` when one exists (the production adapter, as served);
- * otherwise the same factory runs in development mode so `npm test` before `npm run build` (CI
- * order) still exercises the real App Router and its method handling.
+ * It runs only against a fresh production build, never the development server: `npm run
+ * test:gateway` (after `npm run build`; CI runs it as its own step after the build) sets
+ * WATCHMAN_GATEWAY_PROOF=1, and then a missing build, or one older than any source it compiles,
+ * fails the run. Plain `npm test` skips it, by name.
  */
 
 const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
 const webDir = join(repoRoot, 'apps', 'web');
-const built = existsSync(join(webDir, '.next', 'BUILD_ID'));
+const proof = process.env.WATCHMAN_GATEWAY_PROOF === '1';
+const SKIPPED =
+  'production gateway to Efforts data (skipped: run `npm run build && npm run test:gateway`)';
+
+/** Every source the production build compiles, newest first; tests and e2e specs excluded. */
+function newestSource(): { path: string; mtime: number } {
+  let newest = { path: '', mtime: 0 };
+  const visit = (path: string) => {
+    const info = statSync(path);
+    if (info.isDirectory()) {
+      for (const entry of readdirSync(path)) {
+        if (entry === 'node_modules' || entry.startsWith('.')) continue;
+        visit(join(path, entry));
+      }
+    } else if (!/\.test\.tsx?$|\.spec\.ts$/.test(path) && info.mtimeMs > newest.mtime) {
+      newest = { path, mtime: info.mtimeMs };
+    }
+  };
+  const roots = [
+    join(webDir, 'src'),
+    join(webDir, 'next.config.ts'),
+    join(webDir, 'package.json'),
+    join(repoRoot, 'package-lock.json'),
+    ...readdirSync(join(repoRoot, 'packages')).map((name) =>
+      join(repoRoot, 'packages', name, 'src'),
+    ),
+  ];
+  for (const root of roots) if (existsSync(root)) visit(root);
+  return newest;
+}
+
+/** The BUILD_ID of a production build at least as new as every source, or a thrown reason. */
+function freshBuildId(): string {
+  const file = join(webDir, '.next', 'BUILD_ID');
+  if (!existsSync(file))
+    throw new Error('WATCHMAN_GATEWAY_PROOF=1 needs a production build: run `npm run build`.');
+  const built = statSync(file).mtimeMs;
+  const source = newestSource();
+  if (source.mtime > built)
+    throw new Error(
+      `The production build is stale (${source.path} changed after it): run \`npm run build\`.`,
+    );
+  return readFileSync(file, 'utf8').trim();
+}
 
 const lanHost = '192.168.51.31';
 const password = randomUUID();
@@ -37,6 +82,8 @@ const authorization = `Basic ${Buffer.from(`watchman:${password}`).toString('bas
 const sessionId = randomUUID();
 const at = new Date(Date.now() - 60_000).toISOString();
 const subject = 'private local commit subject';
+// A private ref name: shown on loopback, replaced by a generated label for shared viewers.
+const privateRef = 'feature/nightjar-private-ref';
 const sessionProse = 'private session transcript prose';
 const ENV_KEYS = [
   'HOME',
@@ -52,6 +99,7 @@ const savedEnv = new Map<string, string | undefined>();
 
 let fixture: string;
 let checkout: string;
+let buildId: string;
 let certPath: string;
 let keyPath: string;
 let cert: Buffer;
@@ -90,28 +138,45 @@ async function executable(name: string, body: string) {
 }
 
 beforeAll(async () => {
+  if (!proof) return;
+  buildId = freshBuildId();
+  // Recorded so a run shows exactly which production build it proved.
+  console.info(`gateway proof against production BUILD_ID ${buildId}`);
   fixture = await realpath(await mkdtemp(join(tmpdir(), 'watchman-gateway-')));
   checkout = join(fixture, 'Code', 'watchman');
-  await mkdir(join(checkout, '.git'), { recursive: true });
+  await mkdir(checkout, { recursive: true });
   await mkdir(join(fixture, 'bin'));
 
-  // Data sources: fixture executables that print canned read output. They receive the same
-  // read-only argument vectors and minimal environment as the real tools would.
-  const oid = 'a'.repeat(40);
-  const git = await executable(
-    'git',
-    [
-      'while [ "$1" = "-c" ]; do shift 2; done',
-      'case "$1" in',
-      "  config) echo 'git@github.com:example/watchman.git' ;;",
-      `  rev-parse) printf '%s\\n' ${sh(join(checkout, '.git'))} ;;`,
-      `  for-each-ref) printf 'feature\\000%s\\000\\000%s\\000%s' ${sh(at)} ${sh(subject)} ${oid} ;;`,
-      `  worktree) printf 'worktree %s\\000HEAD %s\\000branch refs/heads/main\\000\\000' ${sh(checkout)} ${'b'.repeat(40)} ;;`,
-      "  symbolic-ref) echo 'origin/main' ;;",
-      '  *) exit 1 ;;',
-      'esac',
-    ].join('\n'),
-  );
+  // Data sources. git is the real binary the collector itself resolves, reading a real
+  // repository; gh and nen are fixture executables that print canned read output. All receive
+  // the same read-only argument vectors and minimal environment as in production.
+  const git = resolveTool('git');
+  if (!git) throw new Error('The gateway proof needs a real, native git.');
+  const setup = (...args: string[]) =>
+    execFileSync(git, args, {
+      cwd: checkout,
+      stdio: 'pipe',
+      env: {
+        NODE_ENV: 'test',
+        HOME: fixture,
+        PATH: '/usr/bin:/bin',
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_TRACE2: '0',
+        GIT_AUTHOR_DATE: at,
+        GIT_COMMITTER_DATE: at,
+        GIT_AUTHOR_NAME: 'Fixture',
+        GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
+        GIT_COMMITTER_NAME: 'Fixture',
+        GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
+      },
+    });
+  setup('init', '-q', '-b', 'main');
+  setup('commit', '-q', '--allow-empty', '-m', 'initial');
+  setup('checkout', '-q', '-b', privateRef);
+  setup('commit', '-q', '--allow-empty', '-m', subject);
+  setup('checkout', '-q', 'main');
+  setup('remote', 'add', 'origin', 'git@github.com:example/watchman.git');
+  setup('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
   const viewer = JSON.stringify([
     {
       data: {
@@ -198,9 +263,10 @@ beforeAll(async () => {
   });
   // A reader created by an earlier file in this worker must not answer for this fixture.
   delete (globalThis as Record<symbol, unknown>)[Symbol.for('watchman.effort-reader')];
-});
+}, 60_000);
 
 afterAll(async () => {
+  if (!proof) return;
   vi.restoreAllMocks();
   for (const [name, value] of savedEnv) {
     if (value === undefined) delete process.env[name];
@@ -258,32 +324,29 @@ async function request(port: number, options: RequestOptions = {}, secure = fals
   );
 }
 
-describe('production gateway to Efforts data', () => {
+/**
+ * Read until the collector reports a complete scan. The route answers within its 1.5-second
+ * progressive deadline with `refreshing: true` while a cold scan continues; rows are asserted
+ * only on a finished collection.
+ */
+async function collected<R extends { status?: number; body: string }>(read: () => Promise<R>) {
+  const deadline = Date.now() + 60_000;
+  for (;;) {
+    const response = await read();
+    const body = JSON.parse(response.body) as EffortResponse;
+    if (response.status !== 200 || !body.refreshing) return { ...response, json: body };
+    if (Date.now() > deadline) throw new Error('Effort collection did not finish in time.');
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+}
+
+describe.runIf(proof)('production gateway to Efforts data', () => {
   it('serves private rows only to loopback, never over HTTPS, and rejects writes in production code', async () => {
     const calls = substituteTestBinds();
     const serveUrl = new URL('../../../../../scripts/lan/serve.ts', import.meta.url).href;
     const serve = (await import(/* @vite-ignore */ serveUrl)) as ServeModule;
-    const prepareNext: ServeModule['defaultPrepareNext'] = built
-      ? serve.defaultPrepareNext
-      : async (dir, hostname, port) => {
-          // Same factory, development mode: used only when no production build exists yet.
-          const { createRequire } = await import('node:module');
-          const next = createRequire(join(dir, 'package.json'))('next') as (opts: {
-            dev: boolean;
-            dir: string;
-            hostname: string;
-            port: number;
-          }) => {
-            prepare: () => Promise<void>;
-            getRequestHandler: () => Awaited<
-              ReturnType<ServeModule['defaultPrepareNext']>
-            >['handler'];
-            close: () => Promise<void>;
-          };
-          const app = next({ dev: true, dir, hostname, port });
-          await app.prepare();
-          return { handler: app.getRequestHandler(), close: () => app.close() };
-        };
+    // The production adapter, exactly as the LaunchAgent runs it; there is no development path.
+    const prepareNext = serve.defaultPrepareNext;
     const started = await serve.startServeProcess([], {
       repoRoot,
       processEnv: {
@@ -333,14 +396,22 @@ describe('production gateway to Efforts data', () => {
       // Authenticated direct loopback first: the privileged payload, including the private
       // session row, so any cross-audience caching would show up in the HTTPS reads below.
       expect((await request(localPort, { path: '/api/efforts' })).status).toBe(401);
-      const privileged = await request(localPort, {
-        path: '/api/efforts',
-        headers: { authorization },
-      });
+      // The served page is the production build this run checked and recorded.
+      const page = await request(localPort, { path: '/efforts', headers: { authorization } });
+      expect(page.status).toBe(200);
+      expect(page.body).toContain(buildId);
+      const privileged = await collected(() =>
+        request(localPort, { path: '/api/efforts', headers: { authorization } }),
+      );
       expect(privileged.status).toBe(200);
-      const loopback = JSON.parse(privileged.body) as EffortResponse;
+      const loopback = privileged.json;
+      expect(loopback.refreshing).toBeUndefined();
       expect(loopback.access).toEqual({ canViewPrivate: true });
-      expect(loopback.efforts.find(({ type }) => type === 'branch')?.note).toBe(subject);
+      expect(loopback.efforts.find(({ type }) => type === 'branch')).toMatchObject({
+        note: subject,
+        title: privateRef,
+        branch: privateRef,
+      });
       const session = loopback.efforts.find(({ type }) => type === 'session');
       expect(session).toMatchObject({
         id: `session:codex:${sessionId}`,
@@ -355,16 +426,29 @@ describe('production gateway to Efforts data', () => {
 
       // Authenticated HTTPS (LAN): the shared payload. No session rows, no session identity or
       // metadata, no local paths and no private local text — after the privileged read above.
-      for (const shared of [await lanGet('/api/efforts'), await lanGet('/api/efforts')]) {
+      const first = await collected(() => lanGet('/api/efforts'));
+      for (const shared of [first, await lanGet('/api/efforts')]) {
         expect(shared.status).toBe(200);
         expect(shared.headers['cache-control']).toBe('private, no-store');
         const lan = JSON.parse(shared.body) as EffortResponse;
+        expect(lan.refreshing).toBeUndefined();
         expect(lan.access).toEqual({ canViewPrivate: false });
         expect(lan.efforts.some(({ type }) => type === 'session')).toBe(false);
         const lanBranch = lan.efforts.find(({ type }) => type === 'branch');
-        expect(lanBranch).toMatchObject({ repository: 'example/watchman', branch: 'feature' });
+        expect(lanBranch).toMatchObject({
+          repository: 'example/watchman',
+          title: 'branch 1',
+          branch: 'branch 1',
+        });
         expect(lanBranch?.note).toBeUndefined();
-        for (const secret of [subject, sessionId, sessionProse, 'gpt-5.1-codex', fixture])
+        for (const secret of [
+          subject,
+          sessionId,
+          sessionProse,
+          'gpt-5.1-codex',
+          fixture,
+          'nightjar',
+        ])
           expect(shared.body).not.toContain(secret);
         expect(shared.body).not.toMatch(/"path"|sessionWorktreeId|verifiedSessionBranch/);
         expect(lan.health.find(({ source }) => source.includes('Claude Code'))?.status).toBe(
@@ -418,4 +502,8 @@ describe('production gateway to Efforts data', () => {
     }
     expect(calls.every(({ server }) => !server.listening)).toBe(true);
   }, 120_000);
+});
+
+describe.skipIf(proof)(SKIPPED, () => {
+  it.skip('needs WATCHMAN_GATEWAY_PROOF=1 and a fresh production build', () => {});
 });

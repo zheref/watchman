@@ -328,7 +328,12 @@ describe('git trace targets', () => {
       home = realpathSync(mkdtempSync(join(tmpdir(), 'watchman-trace-')));
       const repo = join(home, 'repo');
       mkdirSync(repo);
-      const plain = { HOME: home, PATH: '/usr/bin:/bin', GIT_TRACE2: '0' };
+      const plain = {
+        NODE_ENV: 'test',
+        HOME: home,
+        PATH: '/usr/bin:/bin',
+        GIT_TRACE2: '0',
+      } as const;
       execFileSync(git!, ['init', '-q'], { cwd: repo, env: plain });
       const traces = join(home, 'traces');
       mkdirSync(traces);
@@ -341,7 +346,7 @@ describe('git trace targets', () => {
       // Control: the configured targets are honoured by an unprotected git.
       execFileSync(git!, ['rev-parse', '--git-dir'], {
         cwd: repo,
-        env: { HOME: home, PATH: '/usr/bin:/bin' },
+        env: { NODE_ENV: 'test', HOME: home, PATH: '/usr/bin:/bin' },
       });
       expect(readdirSync(traces).length).toBeGreaterThan(0);
       rmSync(traces, { recursive: true });
