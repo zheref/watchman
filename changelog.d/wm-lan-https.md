@@ -1,1 +1,1 @@
-- Added authenticated HTTPS for the read-only LAN dashboard. The LAN HTTP entry redirects to HTTPS, and session excerpts require a direct authenticated loopback connection.
+- Added authenticated HTTPS for the read-only LAN dashboard. The LAN HTTP entry redirects to HTTPS. Without TLS settings, the dashboard and Efforts API are served over plaintext on `127.0.0.1` only and the LAN address is never bound; plaintext requests from LAN clients are refused before any password prompt. Private local detail requires a direct authenticated loopback connection.

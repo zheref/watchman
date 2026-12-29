@@ -29,7 +29,7 @@ function fakeReq(opts: FakeReqOptions = {}): IncomingMessage {
   req.url = opts.url ?? '/';
   req.headers = { ...(opts.headers ?? {}) };
   req.socket = {
-    remoteAddress: opts.remoteAddress ?? '192.168.1.50',
+    remoteAddress: opts.remoteAddress ?? '127.0.0.1',
     localAddress: opts.localAddress,
     localPort: opts.localPort,
   } as IncomingMessage['socket'];
@@ -195,7 +195,7 @@ describe('createLanRequestHandler', () => {
     // Unauthenticated requests on page and static asset -> 401 + challenge, does not trigger 429
     for (const url of ['/', '/_next/static/app.js', '/favicon.ico', '/_next/image?url=x']) {
       const r = fakeRes();
-      await handler(fakeReq({ url, remoteAddress: '192.168.1.99' }), r.res);
+      await handler(fakeReq({ url, remoteAddress: '127.0.0.99' }), r.res);
       expect(r.statusCode, url).toBe(401);
       expect(r.headers['www-authenticate']).toContain('Basic realm="Watchman"');
       expect(r.headers['cache-control']).toBe('private, no-store');
@@ -209,21 +209,21 @@ describe('createLanRequestHandler', () => {
 
     const f1 = fakeRes();
     await handler(
-      fakeReq({ remoteAddress: '192.168.1.99', headers: { authorization: badHeader } }),
+      fakeReq({ remoteAddress: '127.0.0.99', headers: { authorization: badHeader } }),
       f1.res,
     );
     expect(f1.statusCode).toBe(401);
 
     const f2 = fakeRes();
     await handler(
-      fakeReq({ remoteAddress: '192.168.1.99', headers: { authorization: badHeader } }),
+      fakeReq({ remoteAddress: '127.0.0.99', headers: { authorization: badHeader } }),
       f2.res,
     );
     expect(f2.statusCode).toBe(401);
 
     const f3 = fakeRes();
     await handler(
-      fakeReq({ remoteAddress: '192.168.1.99', headers: { authorization: badHeader } }),
+      fakeReq({ remoteAddress: '127.0.0.99', headers: { authorization: badHeader } }),
       f3.res,
     );
     expect(f3.statusCode).toBe(429);
@@ -241,7 +241,7 @@ describe('createLanRequestHandler', () => {
     await handler(
       fakeReq({
         url: '/attention',
-        remoteAddress: '192.168.1.100',
+        remoteAddress: '127.0.0.100',
         headers: {
           authorization: basicHeader('watchman', testPassword),
           'x-prerender-revalidate': 'spoofed-client-token',
@@ -308,42 +308,31 @@ describe('createLanRequestHandler', () => {
 });
 
 describe('createLanServer fail-closed bind guard', () => {
-  it.each([false, true])(
-    'shares authentication with loopback and rolls back a busy port (busy %s)',
-    async (busy) => {
-      // Simulate the LAN address without opening a network interface in CI.
-      const actualAddress = Server.prototype.address;
-      const address = vi.spyOn(Server.prototype, 'address').mockImplementationOnce(function (
-        this: Server,
-      ) {
-        const info = actualAddress.call(this);
-        if (!info || typeof info === 'string') throw new Error('expected TCP listener');
-        return { ...info, address: '192.168.1.23', port: busy ? info.port : 0 };
-      });
+  it.each(['192.168.1.23', '0.0.0.0'])(
+    'without TLS, a non-loopback host %s is never bound: the dashboard stays on loopback',
+    async (host) => {
       const listen = vi.spyOn(Server.prototype, 'listen');
+      const logs: string[] = [];
+      const prepare = vi.fn(async () => (_req: IncomingMessage, res: ServerResponse) => {
+        res.end('ok');
+      });
       try {
-        const start = createLanServer({
-          host: '127.0.0.1',
+        const running = await createLanServer({
+          host,
           port: 0,
           user: 'watchman',
           password: testPassword,
           lockedOnLoopback: true,
-          prepareHandler: async () => (_req, res) => {
-            res.end('ok');
-          },
+          prepareHandler: prepare,
+          log: (line) => logs.push(line),
         });
-        if (busy) {
-          await expect(start).rejects.toMatchObject({ code: 'EADDRINUSE' });
-          expect((listen.mock.instances[0] as Server).listening).toBe(false);
-          return;
-        }
-        const running = await start;
-        const local = listen.mock.instances[1] as Server;
         try {
-          const info = local.address();
-          if (!info || typeof info === 'string') throw new Error('expected loopback');
-          expect(info.address).toBe('127.0.0.1');
-          const url = `http://127.0.0.1:${info.port}/`;
+          expect(listen).toHaveBeenCalledTimes(1);
+          expect(listen.mock.calls[0]?.[1]).toBe('127.0.0.1');
+          expect(running.boundHost).toBe('127.0.0.1');
+          expect(running.tlsPort).toBeUndefined();
+          expect(logs.join('\n')).toContain('TLS is not configured; serving loopback only');
+          const url = `http://127.0.0.1:${running.boundPort}/`;
           expect((await fetch(url)).status).toBe(401);
           const response = await fetch(url, {
             headers: { authorization: basicHeader('watchman', testPassword) },
@@ -352,14 +341,37 @@ describe('createLanServer fail-closed bind guard', () => {
         } finally {
           await running.close();
         }
-        expect(local.listening).toBe(false);
-        expect((listen.mock.instances[0] as Server).listening).toBe(false);
+        expect(running.server.listening).toBe(false);
       } finally {
-        address.mockRestore();
         listen.mockRestore();
       }
     },
   );
+
+  it('refuses plaintext requests from LAN clients before any challenge or delegate', async () => {
+    const delegate = vi.fn();
+    const handler = createLanRequestHandler({
+      locked: false,
+      user: 'watchman',
+      password: testPassword,
+      delegate,
+      log: () => {},
+    });
+    for (const remoteAddress of ['192.168.1.50', '10.0.0.4', 'fe80::1', '::ffff:192.168.1.9']) {
+      const r = fakeRes();
+      await handler(
+        fakeReq({
+          remoteAddress,
+          headers: { authorization: basicHeader('watchman', testPassword) },
+        }),
+        r.res,
+      );
+      expect(r.statusCode, remoteAddress).toBe(403);
+      expect(r.headers['www-authenticate']).toBeUndefined();
+      expect(r.body).toContain('HTTPS only');
+    }
+    expect(delegate).not.toHaveBeenCalled();
+  });
 
   it('refuses to start on a non-loopback host when password is invalid and lockedOnLoopback is false', async () => {
     const prepare = vi.fn();
@@ -430,7 +442,6 @@ describe('Almighty gateway privilege', () => {
 
     await Promise.all([
       handler(fakeReq({ ...localhost, headers }), fakeRes().res),
-      handler(fakeReq({ ...localhost, remoteAddress: '192.168.1.15', headers }), fakeRes().res),
       handler(fakeReq({ ...localhost, localAddress: '192.168.1.10', headers }), fakeRes().res),
       handler(
         fakeReq({ ...localhost, headers: { ...headers, 'x-forwarded-for': '127.0.0.1' } }),
@@ -457,7 +468,7 @@ describe('Almighty gateway privilege', () => {
         origin: 'http://localhost:4777',
       },
     ]);
-    expect(observed.filter((access) => access.canViewPrivate === false)).toHaveLength(6);
+    expect(observed.filter((access) => access.canViewPrivate === false)).toHaveLength(5);
     expect(observed.every((access) => access.authenticated)).toBe(true);
     expect(currentEffortAccess().authenticated).toBe(false);
   });

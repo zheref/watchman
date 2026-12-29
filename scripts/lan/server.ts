@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https';
-import { isIPv4, type AddressInfo } from 'node:net';
+import { type AddressInfo } from 'node:net';
 import { TLSSocket } from 'node:tls';
 import { withAuthenticatedEffortAccess } from './effort-access.ts';
 import { createBasicAuthVerifier, validateCredential } from './auth.ts';
@@ -188,6 +188,18 @@ export function createLanRequestHandler(options: LanRequestHandlerOptions): Requ
     }
 
     const readOnly = req.socket instanceof TLSSocket;
+    // Plaintext serves loopback clients only: Basic credentials and dashboard data never cross
+    // the network unencrypted. Refused before any challenge, so no browser is prompted to send
+    // a password over HTTP.
+    if (!readOnly && !isLoopbackHost(clientIp)) {
+      log('lan: refused plaintext non-loopback client');
+      sendPlain(
+        res,
+        403,
+        'Forbidden: Watchman serves other devices over HTTPS only. Configure WATCHMAN_LAN_TLS_CERT and WATCHMAN_LAN_TLS_KEY.\n',
+      );
+      return;
+    }
     if (readOnly) {
       const authority = httpsAuthority(options.httpsLanHost!, req.socket.localPort!);
       const host = req.headers.host;
@@ -421,17 +433,20 @@ export async function createLanServer(config: LanServerConfig): Promise<RunningL
       };
     }
 
-    const server = createServer(dispatch);
-    const { port: boundPort, address: boundHost } = await listen(server, bindHost, config.port);
-    // An explicit private IPv4 bind does not cover localhost.
-    if (
-      !locked &&
-      isIPv4(boundHost) &&
-      !isLoopbackHost(boundHost) &&
-      isAllowedLanClient(boundHost)
-    ) {
-      await listen(createServer(dispatch), '127.0.0.1', boundPort);
+    // Without TLS the dashboard is served over plaintext on loopback only. A configured LAN
+    // address is never bound, so neither credentials nor effort data cross the network in clear.
+    const plaintextHost = isLoopbackHost(bindHost) ? bindHost : '127.0.0.1';
+    if (plaintextHost !== bindHost) {
+      log(
+        `lan: TLS is not configured; serving loopback only (${plaintextHost}:${config.port}). Set WATCHMAN_LAN_TLS_CERT and WATCHMAN_LAN_TLS_KEY to serve ${config.host} over HTTPS.`,
+      );
     }
+    const server = createServer(dispatch);
+    const { port: boundPort, address: boundHost } = await listen(
+      server,
+      plaintextHost,
+      config.port,
+    );
     log(`lan: listening on ${boundHost}:${boundPort} (${locked ? 'locked' : 'authenticated'})`);
     return {
       server,

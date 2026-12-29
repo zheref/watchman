@@ -106,6 +106,7 @@ export function renderDefaultEnvFile(): string {
     `WATCHMAN_LAN_HOST=${DEFAULT_LAN_HOST}`,
     `WATCHMAN_LAN_PORT=${DEFAULT_LAN_PORT}`,
     '# For HTTPS, set both TLS file paths and a private IPv4 WATCHMAN_LAN_HOST.',
+    '# Without TLS, Watchman serves http://127.0.0.1 only and never binds the LAN address.',
     '# WATCHMAN_LAN_TLS_CERT=/absolute/path/to/server.crt',
     '# WATCHMAN_LAN_TLS_KEY=/absolute/path/to/server.key',
     `# WATCHMAN_LAN_TLS_PORT=${DEFAULT_LAN_TLS_PORT}`,

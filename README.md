@@ -364,8 +364,10 @@ the public internet and use a password unique to Watchman.
    authenticated session excerpts and other private local detail. Repeat the checks after reboot and sign-in.
 
 Either TLS path or the TLS port setting selects HTTPS mode. Invalid TLS configuration
-or a failed bind stops startup. The service keeps the legacy HTTP configuration when
-all three TLS settings are absent. Renew the certificate before expiry and restart
+or a failed bind stops startup. When all three TLS settings are absent, the service
+serves the dashboard over plaintext on `127.0.0.1` only and never binds the LAN address, so
+other devices need HTTPS; plaintext requests from LAN clients are refused before any password
+prompt. Renew the certificate before expiry and restart
 the LaunchAgent to load the replacement.
 
 The LaunchAgent uses RunAtLoad and KeepAlive. It restarts after a crash and at user login
