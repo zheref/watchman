@@ -441,3 +441,39 @@ describe('effort reader cache', () => {
     }
   });
 });
+
+describe('shared-viewer minimisation', () => {
+  it('drops local commit subjects and ledger prose for LAN viewers but keeps structured summaries', () => {
+    const branch = {
+      ...base,
+      id: 'branch:example/watchman:feature',
+      type: 'branch' as const,
+      status: 'ongoing' as const,
+      branch: 'feature',
+      updatedAt: at,
+      note: 'wip: rotate --password hunter2hunter2',
+      noteAt: at,
+    };
+    const ledger = {
+      ...base,
+      id: 'hatsu:example/watchman:AL-4',
+      type: 'hatsu' as const,
+      status: 'ongoing' as const,
+      updatedAt: at,
+      note: 'owner prose from the ledger',
+      noteAt: at,
+      structuredNote: 'ren · started',
+    };
+    const shared = combineEfforts([], [branch, ledger], config, new Date(at), undefined, false);
+    const sharedJson = JSON.stringify(shared);
+    expect(sharedJson).not.toMatch(/hunter2|wip: rotate|owner prose|structuredNote/);
+    expect(shared.find(({ type }) => type === 'branch')?.note).toBeUndefined();
+    expect(shared.find(({ type }) => type === 'hatsu')).toMatchObject({ note: 'ren · started' });
+
+    const local = combineEfforts([], [branch, ledger], config, new Date(at), undefined, true);
+    expect(local.find(({ type }) => type === 'hatsu')).toMatchObject({
+      note: 'owner prose from the ledger',
+    });
+    expect(JSON.stringify(local)).not.toContain('structuredNote');
+  });
+});

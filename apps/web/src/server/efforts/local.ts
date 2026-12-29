@@ -25,7 +25,7 @@ export interface Worktree {
   locked: boolean;
 }
 type LocalRepository = RegisteredRepository & { path: string };
-type LocalReader = { efforts: Effort[]; failures: number };
+type LocalReader = { efforts: GitBranchEffort[]; failures: number };
 export interface LocalGit extends LocalReader {
   efforts: GitBranchEffort[];
   roots: (LocalRepository & { branch?: string })[];
@@ -254,7 +254,7 @@ export function phaseEffort(
   ledger: Record<string, unknown>,
   codes: Readonly<Record<string, unknown>> = {},
   assignments?: EffortAssignment[],
-): Effort | null {
+): GitBranchEffort | null {
   const latest = row.newest;
   const updatedAt = timestamp(latest?.endedAt ?? row.modifiedAt ?? latest?.startedAt);
   const createdAt = timestamp(latest?.startedAt);
@@ -270,6 +270,7 @@ export function phaseEffort(
       : latest.endedAt
         ? 'finished'
         : 'ongoing';
+  const structuredNote = `${phase} · ${latest.endedAt ? 'ended' : 'started'}`;
   return {
     id: `hatsu:${repo.slug.toLowerCase()}:${row.effort}`,
     title: redactedText(row.effort, 180) ?? 'Hatsu effort',
@@ -281,8 +282,9 @@ export function phaseEffort(
     createdAt,
     updatedAt,
     closedAt: status === 'finished' ? updatedAt : undefined,
-    note: redactedText(entry?.note) ?? `${phase} · ${latest.endedAt ? 'ended' : 'started'}`,
+    note: redactedText(entry?.note) ?? structuredNote,
     noteAt: updatedAt,
+    structuredNote,
     branch,
     defaultBranch: !!branch && branch === repo.defaultBranch ? true : undefined,
     assignments:
@@ -326,7 +328,7 @@ export function manifestEffort(
   repo: RegisteredRepository,
   record: Record<string, unknown>,
   codes: Readonly<Record<string, unknown>> = {},
-): Effort | null {
+): GitBranchEffort | null {
   if (
     record.contract !== 'nen.run/v1' ||
     typeof record.id !== 'string' ||
@@ -352,6 +354,9 @@ export function manifestEffort(
   const assignments = [...claims, ...prs, ...unresolved]
     .map((entry) => manifestAssignment(repo, entry, codes))
     .filter((assignment) => assignment !== null);
+  const summary = unresolved.length
+    ? `${unresolved.length} parked ${unresolved.length === 1 ? 'issue' : 'issues'}`
+    : `${claims.length} claimed · ${prs.length} pull requests recorded`;
   return {
     id: `hatsu:${repo.slug.toLowerCase()}:run:${record.id}`,
     title: redactedText(record.id, 180) ?? 'Hatsu run',
@@ -363,10 +368,9 @@ export function manifestEffort(
     createdAt: startedAt,
     updatedAt,
     assignments: assignments.length ? assignments : undefined,
-    note: unresolved.length
-      ? `${unresolved.length} parked ${unresolved.length === 1 ? 'issue' : 'issues'}`
-      : `${claims.length} claimed · ${prs.length} pull requests recorded`,
+    note: summary,
     noteAt: updatedAt,
+    structuredNote: summary,
     links: [],
   };
 }

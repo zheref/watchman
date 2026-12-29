@@ -232,10 +232,23 @@ export function redactedText(value: unknown, limit = 400): string | undefined {
     .replace(/\b(?:Bearer|Basic)\s+[\w+/=.-]+/gi, '[redacted]')
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s/@]+:[^\s/@]+@/gi, '[redacted]@')
     .replace(
-      /\b([\w-]*(?:token|secret|password|passwd|key|credential|authorization)[\w-]*["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s&;,`]+)/gi,
+      /\b([\w-]*(?:token|secret|password|passwd|pwd|key|credential|authorization|auth|session|cookie)[\w-]*["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s&;,`]+)/gi,
       '$1[redacted]',
     )
-    .replace(/(?:\/Users\/|\/home\/|\/private\/tmp\/|\/tmp\/)[^\s`"'<>)]*/g, '[local path]')
+    // Space-separated command-line secrets: `--password hunter2`, `-p hunter2`, `--token=…`.
+    .replace(
+      /((?:^|\s)(?:--?[\w-]*(?:token|secret|password|passwd|pwd|key|credential|auth|cookie)[\w-]*|-p)\s+)(?:"[^"]*"|'[^']*'|[^\s;,`]+)/gi,
+      '$1[redacted]',
+    )
+    // Signed-URL query parameters (`sig`, `signature`, `X-Amz-Signature`, `X-Goog-Signature`, …).
+    .replace(
+      /([?&](?:[\w-]*sig(?:nature)?|[\w-]*credential|[\w-]*token|se|sp|sv|code|key)=)[^\s&#`"'<>]*/gi,
+      '$1[redacted]',
+    )
+    .replace(
+      /(?:\/Users\/|\/home\/|\/private\/|\/tmp\/|\/Volumes\/|\/var\/folders\/|\/root\/|~\/)[^\s`"'<>)]*/g,
+      '[local path]',
+    )
     .replace(/[\s\u0000-\u001f\u007f]+/g, ' ')
     .trim();
   return clean ? clean.slice(0, limit) : undefined;

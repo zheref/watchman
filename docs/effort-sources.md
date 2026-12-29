@@ -4,8 +4,12 @@ Almighty combines GitHub and local effort records on the Watchman server. Authen
 clients receive tracked repository, issue, PR, branch, worktree and Hatsu summaries. Private
 Codex, Claude Code, Grok Build and Antigravity CLI session rows and local worktree paths appear
 on authenticated loopback connections.
-The server filters text for common credential formats and local paths and limits note length.
-Links come from verified repository references and Codex UUIDs.
+Session rows carry structured metadata only (harness, model, effort level, status, branch and
+timestamps); transcript prose and user-authored session titles or notes never leave the server.
+LAN clients also receive no local commit subjects or Nen ledger prose: Hatsu rows carry a
+structured phase or run summary instead. The server filters the remaining loopback-only text
+for common credential formats, command-line secrets, signed-URL parameters and local paths, and
+limits note length. Links come from verified GitHub repository references only.
 
 ## Project families
 

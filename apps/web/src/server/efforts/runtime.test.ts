@@ -54,3 +54,21 @@ describe('read-only command guard', () => {
     }
   });
 });
+
+describe('redaction', () => {
+  it.each([
+    ['deploy --password hunter2hunter2 now', 'hunter2hunter2'],
+    ['login -p s3cr3tpass', 's3cr3tpass'],
+    ['curl --auth-token abcdef123456', 'abcdef123456'],
+    ['https://blob.example/x?sv=2024&sig=AbCdEf%2B123&se=2026', 'AbCdEf%2B123'],
+    ['https://s3.example/o?X-Amz-Signature=deadbeefcafe&X-Amz-Credential=AKID', 'deadbeefcafe'],
+    ['https://storage.example/o?X-Goog-Signature=0123abcd', '0123abcd'],
+    ['opened /Volumes/Private Drive/notes.txt', '/Volumes/Private'],
+    ['wrote /var/folders/ab/cd/T/tmp.123', '/var/folders'],
+    ['see ~/secrets/key.pem', '~/secrets'],
+  ])('removes the secret from %j', async (input, secret) => {
+    const { redactedText } = await import('./runtime');
+    const clean = redactedText(input)!;
+    expect(clean).not.toContain(secret);
+  });
+});

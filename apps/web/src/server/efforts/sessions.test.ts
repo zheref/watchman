@@ -8,11 +8,11 @@ const id = '01234567-89ab-cdef-8901-23456789abcd';
 const at = '2026-12-09T13:00:00.000Z';
 const before = '2026-12-09T12:00:00.000Z';
 const repo = { slug: 'example/watchman', family: 'almighty', path: '/code/watchman' };
-const context = { repositories: [repo], roots: [repo], titles: new Map([[id, 'Private chat']]) };
+const context = { repositories: [repo], roots: [repo] };
 const lines = (...records: unknown[]) => records.map((record) => JSON.stringify(record)).join('\n');
 
-describe('privileged session excerpts', () => {
-  it('selects an assistant text excerpt and ignores raw messages and tool output', () => {
+describe('privileged session metadata', () => {
+  it('returns structured metadata only: no transcript prose, titles or launch URIs', () => {
     const log = lines(
       {
         type: 'session_meta',
@@ -50,18 +50,18 @@ describe('privileged session excerpts', () => {
       context,
     );
     expect(result).toMatchObject({
-      title: 'Private chat',
+      title: 'Codex session',
       branch: 'codex/work',
-      note: 'Done with secret=[redacted] value',
-      noteAt: at,
       status: 'finished',
       closedAt: at,
       model: 'codex',
       effort: 'medium',
-      links: [{ label: 'Open in Codex', url: `codex://threads/${id}` }],
+      links: [],
     });
+    expect(result?.note).toBeUndefined();
+    expect(result?.noteAt).toBeUndefined();
     expect(JSON.stringify(result)).not.toMatch(
-      /\/private\/log|raw prompt|raw tool output|hidden image/,
+      /\/private\/log|raw prompt|raw tool output|hidden image|Done with|secret|codex:\/\//,
     );
   });
 
@@ -167,16 +167,18 @@ describe('privileged session excerpts', () => {
       expect(result.failures).toBe(0);
       expect(result.efforts).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ title: 'Codex status', status: 'ongoing', surface: 'Codex' }),
+          expect.objectContaining({ title: 'Codex session', status: 'ongoing', surface: 'Codex' }),
           expect.objectContaining({
-            title: 'Claude status',
+            title: 'Claude Code session',
             status: 'finished',
             surface: 'Claude Code',
-            note: 'Review ready',
+            model: 'opus',
           }),
         ]),
       );
-      expect(JSON.stringify(result)).not.toMatch(/private sidechain|private credential|prompt/);
+      expect(JSON.stringify(result)).not.toMatch(
+        /private sidechain|private credential|prompt|Review ready|Codex status|Claude status|codex:\/\//,
+      );
     } finally {
       await rm(temp, { recursive: true, force: true });
     }

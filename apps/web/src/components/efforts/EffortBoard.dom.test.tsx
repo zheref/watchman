@@ -122,7 +122,7 @@ const grouped = {
       branch,
       surface: 'Codex',
       sessionWorktreeId: worktreeId,
-      links: [{ label: 'Open in Codex', url: `codex://threads/${codexId}` }],
+      links: [],
     },
     {
       ...snapshot.efforts[0],

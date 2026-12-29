@@ -253,7 +253,21 @@ export function combineEfforts(
       delete effort.path;
       delete effort.sessionWorktreeId;
       delete effort.verifiedSessionBranch;
+      // Data minimisation for shared viewers: local commit subjects and ledger prose are
+      // free text the owner wrote; only structured ledger summaries leave loopback.
+      if (effort.type === 'branch' || effort.type === 'worktree') {
+        delete effort.note;
+        delete effort.noteAt;
+      }
+      if (effort.type === 'hatsu') {
+        if (effort.structuredNote) effort.note = effort.structuredNote;
+        else {
+          delete effort.note;
+          delete effort.noteAt;
+        }
+      }
     }
+    delete effort.structuredNote;
     if (effort.defaultBranch || (effort.type !== 'branch' && effort.type !== 'worktree'))
       return [effort];
 

@@ -361,7 +361,7 @@ the public internet and use a password unique to Watchman.
    From a client on the same network, open `https://192.168.1.81:4778/` and check
    the password prompt and tiles. The LAN HTTP root on port 4777 redirects there
    without requesting credentials. On the Mac, use `http://127.0.0.1:4777/` for
-   authenticated session excerpts and other private local detail. Repeat the checks after reboot and sign-in.
+   private local detail such as session metadata and checkout paths. Repeat the checks after reboot and sign-in.
 
 Either TLS path or the TLS port setting selects HTTPS mode. Invalid TLS configuration
 or a failed bind stops startup. When all three TLS settings are absent, the service

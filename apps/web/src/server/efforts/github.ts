@@ -71,6 +71,8 @@ export interface GitBranchEffort extends Effort {
   /** Raw commit identity stays on the server. */
   gitHeadOid?: string;
   managedContainer?: string;
+  /** A ledger summary built from structured fields only; replaces free text for shared viewers. */
+  structuredNote?: string;
 }
 
 const REPOSITORY = /^[\w.-]+\/[\w.-]+$/;

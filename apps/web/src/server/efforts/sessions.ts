@@ -33,7 +33,6 @@ interface SessionFile {
 interface SessionContext {
   repositories: RegisteredRepository[];
   roots: LocalGit['roots'];
-  titles: Map<string, string>;
   checkouts?: Map<string, { worktreeId?: string; branch?: string; createdAt: string }>;
 }
 
@@ -50,17 +49,6 @@ function records(text: string) {
       return [];
     }
   });
-}
-
-function messageText(blocks: unknown): string | undefined {
-  if (typeof blocks === 'string') return redactedText(blocks);
-  if (!Array.isArray(blocks)) return undefined;
-  const allowed = blocks
-    .map(object)
-    .filter((block) => block.type === 'text' || block.type === 'output_text');
-  return redactedText(
-    allowed.map((block) => (typeof block.text === 'string' ? block.text : '')).join(' '),
-  );
 }
 
 function checkoutRoot(
@@ -159,11 +147,8 @@ export function parseSession(
   let cwd: string | undefined;
   let origin: string | undefined;
   let branch: string | undefined;
-  let title: string | undefined;
   let createdAt: string | undefined;
   let updatedAt: string | undefined;
-  let note: string | undefined;
-  let noteAt: string | undefined;
   let model: string | undefined;
   let effort: string | undefined;
   let status: EffortStatus = file.archived ? 'finished' : 'ongoing';
@@ -192,18 +177,10 @@ export function parseSession(
         if (payload.type === 'turn_aborted' || payload.type === 'task_aborted')
           status = 'cancelled';
       }
-      if (type === 'response_item' && payload.type === 'message' && payload.role === 'assistant') {
-        const text = messageText(payload.content);
-        if (text) {
-          note = text;
-          noteAt = at;
-        }
-      }
       updatedAt = at ?? updatedAt;
     } else {
-      // Claude's JSONL includes tool arguments, raw requests and credentials. Read only
-      // primary chat messages and explicit titles, and ignore sidechains and attachments.
-      if (type === 'custom-title') title = redactedText(row.customTitle, 180) ?? title;
+      // Claude's JSONL includes tool arguments, raw requests and credentials. Read only the
+      // structured fields of primary chat records, and ignore sidechains and attachments.
       if ((type !== 'user' && type !== 'assistant') || row.isSidechain || row.isMeta) continue;
       const message = object(row.message);
       if (typeof row.sessionId === 'string') id ??= row.sessionId;
@@ -214,11 +191,6 @@ export function parseSession(
       if (type === 'user' && typeof message.content === 'string') status = 'ongoing';
       if (type === 'assistant') {
         model = redactedText(message.model, 60) ?? model;
-        const text = messageText(message.content);
-        if (text) {
-          note = text;
-          noteAt = at;
-        }
         if (message.stop_reason === 'end_turn') status = 'finished';
       }
     }
@@ -233,13 +205,11 @@ export function parseSession(
   const updated = updatedAt ?? file.mtime;
   const checkoutEvidenceAt =
     file.birthtime && createdAt && file.birthtime < createdAt ? file.birthtime : createdAt;
-  title =
-    title ??
-    context.titles.get(id) ??
-    (file.surface === 'codex' ? 'Codex chat' : 'Claude Code session');
+  // Data minimisation: a session row is structured metadata only. Transcript prose and
+  // user-authored titles or notes never leave the server, on any connection.
   return {
     id: `session:${file.surface}:${id}`,
-    title,
+    title: `${SURFACE_LABELS[file.surface]} session`,
     family: repository.family,
     repository: repository.slug,
     type: 'session',
@@ -248,8 +218,6 @@ export function parseSession(
     updatedAt: updated,
     createdAt,
     closedAt: status === 'finished' || status === 'cancelled' ? updated : undefined,
-    note,
-    noteAt,
     branch,
     model,
     effort,
@@ -257,8 +225,7 @@ export function parseSession(
     ...(!origin || origin.toLowerCase() === repository.slug.toLowerCase()
       ? sessionCheckout(context, cwd, checkoutEvidenceAt, repository.slug, branch)
       : {}),
-    links:
-      file.surface === 'codex' ? [{ label: 'Open in Codex', url: `codex://threads/${id}` }] : [],
+    links: [],
   };
 }
 
@@ -450,23 +417,12 @@ export async function privateSessions(
   home = await realpath(home);
   const roots = git.roots;
   const checkouts = await sessionCheckouts(git);
-  const context: SessionContext = { repositories, roots, titles: new Map(), checkouts };
+  const context: SessionContext = { repositories, roots, checkouts };
   const extra = Promise.allSettled([
     grokSessions(home, context),
     antigravitySessions(home, context),
   ]);
   const results = await Promise.allSettled([codexSessions(home, now), claudeSessions(home, roots)]);
-  const index = join(home, '.codex', 'session_index.jsonl');
-  try {
-    if (await directFile(index)) {
-      for (const row of records(await boundedText(index, MAX_BYTES, true))) {
-        const title = redactedText(row.thread_name, 180);
-        if (typeof row.id === 'string' && title) context.titles.set(row.id.toLowerCase(), title);
-      }
-    }
-  } catch {
-    // The optional index is a title hint. UUID and log identity remain authoritative.
-  }
   const files = results
     .flatMap((result) => (result.status === 'fulfilled' ? result.value : []))
     .sort(
