@@ -65,6 +65,8 @@ interface QueryResult<T> {
 
 export interface GithubEffort extends Effort {
   githubHeadOid?: string;
+  /** Generated from the comment or review kind only; replaces free text for shared viewers. */
+  structuredNote?: string;
 }
 
 export interface GitBranchEffort extends Effort {
@@ -119,12 +121,20 @@ export function githubStatus(kind: Kind, row: GithubNode): EffortStatus {
   return active || (row.assignees?.totalCount ?? 0) > 0 ? 'ongoing' : 'pending';
 }
 
+/**
+ * The newest comment or review. `note` keeps its (redacted) prose for privileged loopback reads;
+ * `structuredNote` is generated from the message kind alone and is all a shared viewer receives.
+ */
 function lastNote(row: GithubNode) {
-  const messages = [...(row.comments?.nodes ?? []), ...(row.reviews?.nodes ?? [])];
+  const messages = [
+    ...(row.comments?.nodes ?? []).map((message) => ({ message, kind: 'Latest comment' })),
+    ...(row.reviews?.nodes ?? []).map((message) => ({ message, kind: 'Latest review' })),
+  ];
   return messages
-    .map((message) => ({
+    .map(({ message, kind }) => ({
       note: redactedText(message.bodyText),
       noteAt: timestamp(message.submittedAt ?? message.createdAt),
+      structuredNote: kind,
     }))
     .filter(({ note, noteAt }) => note && noteAt)
     .sort((a, b) => (b.noteAt ?? '').localeCompare(a.noteAt ?? ''))[0];

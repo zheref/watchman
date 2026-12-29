@@ -7,9 +7,10 @@ import {
   below,
   boundedText,
   directory,
+  effortLevel,
   inBatches,
+  modelName,
   object,
-  redactedText,
   timestamp,
 } from './runtime';
 import { repoSlug, type RegisteredRepository } from './registry';
@@ -167,8 +168,8 @@ export function parseSession(
         createdAt = timestamp(payload.timestamp) ?? at;
       }
       if (type === 'turn_context') {
-        model = redactedText(payload.model, 60) ?? model;
-        effort = redactedText(payload.effort, 60) ?? effort;
+        model = modelName(payload.model) ?? model;
+        effort = effortLevel(payload.effort) ?? effort;
       }
       if (type === 'event_msg') {
         if (payload.type === 'task_started') status = 'ongoing';
@@ -190,7 +191,7 @@ export function parseSession(
       updatedAt = at ?? updatedAt;
       if (type === 'user' && typeof message.content === 'string') status = 'ongoing';
       if (type === 'assistant') {
-        model = redactedText(message.model, 60) ?? model;
+        model = modelName(message.model) ?? model;
         if (message.stop_reason === 'end_turn') status = 'finished';
       }
     }

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { Effort } from '@/lib/efforts';
 import { foldEfforts } from '@/lib/foldEfforts';
-import { githubEfforts } from './github';
+import { githubEfforts, toGithubEffort } from './github';
 import { managedWorktreeContainer } from './managedWorktree';
 import { combineEfforts, createEffortReader, staleHours } from './index';
 import { readConfig } from './registry';
@@ -475,5 +475,49 @@ describe('shared-viewer minimisation', () => {
       note: 'owner prose from the ledger',
     });
     expect(JSON.stringify(local)).not.toContain('structuredNote');
+  });
+
+  it('replaces GitHub comment and review prose with a generated summary for LAN viewers', () => {
+    const secret = ['gh', 'p_', 'SyntheticReviewSecret', '0123456789'].join('');
+    const pull = toGithubEffort(
+      { repo, kind: 'pull-request' },
+      {
+        ...issue,
+        updatedAt: at,
+        comments: { nodes: [{ bodyText: `older comment ${secret}`, createdAt: old }] },
+        reviews: { nodes: [{ bodyText: `LGTM, deploy key is ${secret}`, submittedAt: at }] },
+      },
+    )!;
+    const commented = toGithubEffort(
+      { repo, kind: 'issue' },
+      {
+        ...issue,
+        number: 2,
+        updatedAt: at,
+        comments: { nodes: [{ bodyText: `plain words ${secret}`, createdAt: at }] },
+      },
+    )!;
+    const quiet = toGithubEffort({ repo, kind: 'issue' }, { ...issue, number: 3, updatedAt: at })!;
+    const shared = combineEfforts(
+      [pull, commented, quiet],
+      [],
+      config,
+      new Date(at),
+      undefined,
+      false,
+    );
+    expect(JSON.stringify(shared)).not.toMatch(
+      new RegExp(`${secret}|LGTM|plain words|older comment|structuredNote`),
+    );
+    expect(shared.find(({ id }) => id === pull.id)).toMatchObject({
+      note: 'Latest review',
+      noteAt: at,
+    });
+    expect(shared.find(({ id }) => id === commented.id)).toMatchObject({ note: 'Latest comment' });
+    expect(shared.find(({ id }) => id === quiet.id)?.note).toBeUndefined();
+
+    const loopback = combineEfforts([pull], [], config, new Date(at), undefined, true);
+    expect(loopback[0]?.note).toMatch(/^LGTM, deploy key is/);
+    expect(JSON.stringify(loopback)).not.toContain('structuredNote');
   });
 });

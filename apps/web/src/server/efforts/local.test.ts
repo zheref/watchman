@@ -116,6 +116,20 @@ describe('local Hatsu evidence', () => {
     modifiedAt: at,
     newest: { phase: 'rasengan', startedAt: old },
   };
+  it('omits ledger model, dial, surface and phase values that are not recognised', () => {
+    const secret = ['gh', 'p_', 'SyntheticLedgerSecret', '0123456789'].join('');
+    const row = phaseEffort(
+      repo,
+      { ...phase, newest: { ...phase.newest, phase: `ren ${secret}` } },
+      { phases: [{ model: secret, dial: `max ${secret}`, surface: `codex/${secret}` }] },
+    );
+    expect(row).toMatchObject({ structuredNote: 'Recorded phase · started' });
+    expect(row?.model).toBeUndefined();
+    expect(row?.effort).toBeUndefined();
+    expect(row?.surface).toBeUndefined();
+    expect(JSON.stringify(row)).not.toContain(secret);
+  });
+
   it('maps phase state and displays allowlisted note metadata', () => {
     expect(
       phaseEffort(repo, phase, {

@@ -10,9 +10,12 @@ import {
   boundedText,
   directory,
   inBatches,
+  effortLevel,
   isFullObjectId,
+  modelName,
   object,
   redactedText,
+  surfaceName,
   timestamp,
   type EffortCommand,
 } from './runtime';
@@ -261,7 +264,12 @@ export function phaseEffort(
   if (row.state !== 'ok' || !row.effort || !latest || !updatedAt) return null;
   const assignedIssue = issueId(row.effort, codes);
   const branch = !assignedIssue && row.effort.includes('/') ? row.effort : undefined;
-  const phase = redactedText(latest.phase, 60) ?? 'Recorded phase';
+  // The phase name reaches shared viewers inside the structured note, so only a plain
+  // identifier (`ren`, `hanten`, `mukai:review`) is kept; anything else is replaced.
+  const phase =
+    typeof latest.phase === 'string' && /^[a-z][a-z0-9:-]{0,39}$/.test(latest.phase)
+      ? latest.phase
+      : 'Recorded phase';
   const entry = Array.isArray(ledger.phases) ? object(ledger.phases.at(-1)) : {};
   const status = latest.exitCode
     ? 'blocked'
@@ -295,9 +303,9 @@ export function phaseEffort(
           ]
         : undefined,
     links: [],
-    model: redactedText(entry?.model, 60),
-    effort: redactedText(entry?.dial, 60),
-    surface: redactedText(entry?.surface, 60),
+    model: modelName(entry?.model),
+    effort: effortLevel(entry?.dial),
+    surface: surfaceName(entry?.surface),
   };
 }
 

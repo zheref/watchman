@@ -224,6 +224,15 @@ export function combineEfforts(
     const { closingIssues: related } = row;
     const effort = { ...row };
     delete effort.githubHeadOid;
+    // Data minimisation for shared viewers: GitHub comment and review bodies are free text.
+    if (!privileged) {
+      if (effort.structuredNote && effort.note) effort.note = effort.structuredNote;
+      else {
+        delete effort.note;
+        delete effort.noteAt;
+      }
+    }
+    delete effort.structuredNote;
     const pr = !effort.closedAt && effort.type === 'issue' ? openIssues.get(effort.id) : undefined;
     if (pr && ['pending', 'ongoing', 'in-review'].includes(effort.status)) {
       effort.status = pr.status;

@@ -13,10 +13,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   assertReadOnlyCommand,
   childEnvironment,
+  effortLevel,
   isFullObjectId,
   isXcrunShim,
+  modelName,
   realExecutable,
   resolveTool,
+  surfaceName,
 } from './runtime';
 
 const OID = 'a'.repeat(40);
@@ -200,5 +203,40 @@ describe('real collector binaries', () => {
       GIT_PAGER: 'cat',
       GH_PROMPT_DISABLED: '1',
     });
+  });
+});
+
+describe('structured metadata allowlists', () => {
+  // A synthetic secret assembled at runtime; it must never survive any allowlist.
+  const SECRET = ['gh', 'p_', 'Synthetic', 'Secret', '0123456789', 'abcdefghij'].join('');
+
+  it.each([
+    'claude-opus-4-5',
+    'claude-sonnet-4-5-20250929',
+    'gpt-5.1-codex-max',
+    'o3',
+    'opus',
+    'codex',
+  ])('keeps the model %s', (model) => expect(modelName(model)).toBe(model));
+
+  it.each([
+    SECRET,
+    `claude-${SECRET}`,
+    `claude-opus token=${SECRET}`,
+    `gpt-${['AK', 'IA'].join('')}${'Q'.repeat(16)}`,
+    '/Users/someone/model',
+    'x'.repeat(61),
+    42,
+  ])('omits the model %j', (model) => expect(modelName(model)).toBeUndefined());
+
+  it('accepts only known effort levels and surfaces', () => {
+    expect(effortLevel('High')).toBe('high');
+    expect(effortLevel('xhigh')).toBe('xhigh');
+    expect(effortLevel(SECRET)).toBeUndefined();
+    expect(effortLevel('high please')).toBeUndefined();
+    expect(surfaceName('codex')).toBe('codex');
+    expect(surfaceName('claude-code')).toBe('claude-code');
+    expect(surfaceName(SECRET)).toBeUndefined();
+    expect(surfaceName(`codex ${SECRET}`)).toBeUndefined();
   });
 });

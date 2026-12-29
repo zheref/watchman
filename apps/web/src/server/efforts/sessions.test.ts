@@ -65,6 +65,36 @@ describe('privileged session metadata', () => {
     );
   });
 
+  it('omits model and effort metadata that is not a recognised value', () => {
+    // Synthetic secret assembled at runtime so no scanner sees a literal.
+    const secret = ['gh', 'p_', 'SyntheticSessionSecret', '0123456789'].join('');
+    const codex = parseSession(
+      { path: '/private/log', surface: 'codex', mtime: at },
+      lines(
+        { type: 'session_meta', timestamp: before, payload: { id, cwd: repo.path } },
+        { type: 'turn_context', payload: { model: secret, effort: `high ${secret}` } },
+      ),
+      context,
+    );
+    const claude = parseSession(
+      { path: '/private/log', surface: 'claude', mtime: at },
+      lines({
+        type: 'assistant',
+        timestamp: at,
+        sessionId: id,
+        cwd: repo.path,
+        message: { model: `claude-opus-4 token=${secret}` },
+      }),
+      context,
+    );
+    for (const row of [codex, claude]) {
+      expect(row).not.toBeNull();
+      expect(row?.model).toBeUndefined();
+      expect(row?.effort).toBeUndefined();
+      expect(JSON.stringify(row)).not.toContain(secret);
+    }
+  });
+
   it('requires a tracked checkout or trusted origin and valid session UUID', () => {
     const file = { path: '/any', surface: 'codex' as const, mtime: at };
     expect(

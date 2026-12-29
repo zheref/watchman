@@ -384,3 +384,45 @@ export function redactedText(value: unknown, limit = 400): string | undefined {
     .trim();
   return clean ? clean.slice(0, limit) : undefined;
 }
+
+/**
+ * Structured metadata allowlists. Model, effort and surface come from free-form log and ledger
+ * fields, so anything that is not a recognisable value is omitted rather than redacted.
+ */
+const MODEL =
+  /^(?:claude|gpt|o[1-9]|codex|gemini|opus|sonnet|haiku|fable|grok|llama|mistral|deepseek|qwen)(?:[-.][a-z0-9]{1,10}){0,8}(?:\[1m\])?$/;
+const EFFORT_LEVELS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'auto']);
+const SURFACES = new Set([
+  'claude',
+  'claude-code',
+  'claude code',
+  'codex',
+  'antigravity',
+  'cursor',
+  'copilot',
+  'gemini',
+  'windsurf',
+  'zed',
+  'vscode',
+]);
+
+function token(value: unknown, limit: number): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim().toLowerCase();
+  return trimmed && trimmed.length <= limit ? trimmed : undefined;
+}
+
+export function modelName(value: unknown): string | undefined {
+  const model = token(value, 60);
+  return model && MODEL.test(model) ? model : undefined;
+}
+
+export function effortLevel(value: unknown): string | undefined {
+  const level = token(value, 12);
+  return level && EFFORT_LEVELS.has(level) ? level : undefined;
+}
+
+export function surfaceName(value: unknown): string | undefined {
+  const surface = token(value, 24);
+  return surface && SURFACES.has(surface) ? surface : undefined;
+}
