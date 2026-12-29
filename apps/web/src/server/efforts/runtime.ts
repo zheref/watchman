@@ -161,10 +161,32 @@ interface EffortToolState {
 }
 
 const STATE = Symbol.for('watchman.effort-tools');
+const EXIT_CLEANUP = Symbol.for('watchman.effort-tools.exit-cleanup');
 
 function toolState(): EffortToolState {
   const scope = globalThis as typeof globalThis & { [STATE]?: EffortToolState };
   return (scope[STATE] ??= { tools: {} });
+}
+
+/**
+ * Remove the process's private directories when it exits, never earlier: while it runs, the
+ * binding is never removed or remade (fail closed). Registered once per process, shared across
+ * bundles, and it reads whatever state is current at exit.
+ */
+function removeDirectoriesOnExit(): void {
+  const scope = globalThis as typeof globalThis & { [EXIT_CLEANUP]?: true };
+  if (scope[EXIT_CLEANUP]) return;
+  scope[EXIT_CLEANUP] = true;
+  process.once('exit', () => {
+    const state = (globalThis as typeof globalThis & { [STATE]?: EffortToolState })[STATE];
+    for (const dir of [state?.git?.dir, state?.work])
+      if (dir)
+        try {
+          rmSync(dir, { recursive: true, force: true });
+        } catch {
+          // Best effort at exit; nothing else to do.
+        }
+  });
 }
 
 /** Resolve (once) every collector tool; called at server start, before any request is handled. */
@@ -204,11 +226,14 @@ function privateDirectory(dir: string): boolean {
 export function effortWorkDirectory(root: string = tmpdir()): string | null {
   const state = toolState();
   if (state.work === undefined) {
+    let made: string | undefined;
     try {
-      const dir = realpathSync(mkdtempSync(join(root, 'watchman-efforts-')));
-      mkdirSync(join(dir, 'gh'), { mode: 0o700 });
-      state.work = dir;
+      made = realpathSync(mkdtempSync(join(root, 'watchman-efforts-')));
+      mkdirSync(join(made, 'gh'), { mode: 0o700 });
+      state.work = made;
+      removeDirectoriesOnExit();
     } catch {
+      if (made) rmSync(made, { recursive: true, force: true });
       state.work = null;
     }
   }
@@ -283,7 +308,10 @@ export function effortGitBinding(tools: EffortTools = resolveEffortTools()): str
   const git = tools.git;
   if (!git) return null;
   const state = toolState();
-  state.git ??= { git, dir: bindGitForChildren(git) ?? null };
+  if (!state.git) {
+    state.git = { git, dir: bindGitForChildren(git) ?? null };
+    if (state.git.dir) removeDirectoriesOnExit();
+  }
   const { git: bound, dir } = state.git;
   return bound === git && dir && verifyGitBinding(dir, git) ? dir : null;
 }

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { request as httpRequest, type IncomingMessage } from 'node:http';
-import { request as httpsRequest, type RequestOptions } from 'node:https';
+import { Server as HttpsServer, request as httpsRequest, type RequestOptions } from 'node:https';
 import { Server as NetServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -126,7 +126,7 @@ interface ServeModule {
       err: (line: string) => void;
     },
   ) => Promise<{
-    running: { boundPort: number; tlsPort?: number };
+    running: { boundHost: string; boundPort: number; tlsPort?: number };
     shutdown: () => Promise<void>;
   }>;
 }
@@ -374,22 +374,18 @@ describe.runIf(proof)('production gateway to Efforts data', () => {
     try {
       const localPort = (calls[0]!.server.address() as AddressInfo).port;
       const tlsPort = started.running.tlsPort!;
-      const redirectPort = started.running.boundPort;
       const tlsHost = `${lanHost}:${tlsPort}`;
       const lanGet = (path: string) =>
         request(tlsPort, { path, headers: { authorization, host: tlsHost } }, true);
 
-      // LAN HTTP: a fixed, credential-free redirect to HTTPS; nothing else is served in clear.
-      const redirect = await request(redirectPort);
-      expect(redirect.status).toBe(308);
-      expect(redirect.headers.location).toBe(`https://${tlsHost}/`);
-      expect(redirect.headers['www-authenticate']).toBeUndefined();
-      const clearApi = await request(redirectPort, {
-        path: '/api/efforts',
-        headers: { authorization },
-      });
-      expect(clearApi.status).toBe(404);
-      expect(clearApi.body).toBe('');
+      // No plaintext listener on the LAN address: plaintext is loopback-only, HTTPS is the LAN.
+      expect(calls.map(({ host, port }) => [host, port])).toEqual([
+        ['127.0.0.1', 14787],
+        [lanHost, 14788],
+      ]);
+      expect(calls[1]!.server).toBeInstanceOf(HttpsServer);
+      expect(started.running.boundHost).toBe('127.0.0.1');
+      expect(started.running.boundPort).toBe(localPort);
 
       // HTTPS without credentials: a Basic challenge and no data.
       const challenge = await request(
@@ -476,8 +472,8 @@ describe.runIf(proof)('production gateway to Efforts data', () => {
       expect(forwardedBody.access.canViewPrivate).toBe(false);
       expect(forwardedBody.efforts.some(({ type }) => type === 'session')).toBe(false);
 
-      // Method rejection, all from production code: the gateway refuses writes over HTTPS and
-      // LAN HTTP, and on loopback the compiled App Router answers 405 for methods the route
+      // Method rejection, all from production code: the gateway refuses writes over HTTPS, and
+      // on loopback the compiled App Router answers 405 for methods the route
       // does not export.
       for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
         const lanWrite = await request(
@@ -487,7 +483,6 @@ describe.runIf(proof)('production gateway to Efforts data', () => {
         );
         expect(lanWrite.status, method).toBe(405);
         expect(lanWrite.headers.allow).toBe('GET, HEAD');
-        expect((await request(redirectPort, { method, path: '/' })).status).toBe(405);
         const localWrite = await request(localPort, {
           method,
           path: '/api/efforts',

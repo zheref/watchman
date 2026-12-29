@@ -357,11 +357,13 @@ the public internet and use a password unique to Watchman.
    WATCHMAN_LAN_TLS_PORT=4778
    ```
 
-5. Run `npm run lan:start` and check `npm run lan:logs` for all three listeners.
-   From a client on the same network, open `https://192.168.1.81:4778/` and check
-   the password prompt and tiles. The LAN HTTP root on port 4777 redirects there
-   without requesting credentials. On the Mac, use `http://127.0.0.1:4777/` for
-   private local detail such as session metadata and checkout paths. Repeat the checks after reboot and sign-in.
+5. Run `npm run lan:start` and check `npm run lan:logs` for both listeners.
+   The LAN URL is `https://192.168.1.81:4778/` only. From a client on the same network,
+   open it and check the password prompt and tiles. With TLS on, plaintext HTTP on port
+   4777 is bound to `127.0.0.1` only. Nothing listens for plaintext on the LAN address,
+   so no client can send credentials there in clear. On the Mac, use
+   `http://127.0.0.1:4777/` for private local detail such as session metadata and checkout
+   paths. Repeat the checks after reboot and sign-in.
 
 Either TLS path or the TLS port setting selects HTTPS mode. Invalid TLS configuration
 or a failed bind stops startup. When all three TLS settings are absent, the service

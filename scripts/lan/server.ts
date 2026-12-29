@@ -399,38 +399,23 @@ export async function createLanServer(config: LanServerConfig): Promise<RunningL
 
   try {
     if (config.tls && !locked) {
-      const local = await listen(createServer(dispatch), '127.0.0.1', config.port);
+      // Plaintext stays on loopback only. The LAN address is bound for HTTPS alone, so no LAN
+      // client can be led to send cached Basic credentials over cleartext HTTP.
+      const localServer = createServer(dispatch);
+      const local = await listen(localServer, '127.0.0.1', config.port);
       const secure = await listen(
         createHttpsServer({ cert: config.tls.cert, key: config.tls.key }, dispatch),
         config.host,
         config.tls.port,
       );
       const target = `https://${httpsAuthority(config.host, secure.port)}/`;
-      const redirect = createServer((req, res) => {
-        applySecurityHeaders(res, false);
-        if (!isAllowedLanClient(req.socket.remoteAddress)) {
-          res.writeHead(403).end();
-          return;
-        }
-        if (req.method !== 'GET' && req.method !== 'HEAD') {
-          res.writeHead(405, { Allow: 'GET, HEAD' }).end();
-          return;
-        }
-        if (req.url?.split('?')[0] !== '/') {
-          res.writeHead(404).end();
-          return;
-        }
-        res.writeHead(308, { Location: target }).end();
-      });
-      const bound = await listen(redirect, config.host, local.port);
-      log(`lan: listening on http://127.0.0.1:${local.port}/ (authenticated)`);
+      log(`lan: listening on http://127.0.0.1:${local.port}/ (authenticated, loopback only)`);
       log(`lan: listening on ${target} (authenticated, read-only)`);
-      log(`lan: listening on http://${bound.address}:${bound.port}/ (HTTPS redirect)`);
       return {
-        server: redirect,
+        server: localServer,
         locked,
-        boundHost: bound.address,
-        boundPort: bound.port,
+        boundHost: local.address,
+        boundPort: local.port,
         tlsPort: secure.port,
         close: async () => {
           await Promise.all(listeners.map((server) => closeServer(server)));

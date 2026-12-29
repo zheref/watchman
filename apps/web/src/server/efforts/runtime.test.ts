@@ -350,6 +350,42 @@ describe('git binding for children that run git by name', () => {
     expect(instrumentation.effortGitBinding()).toBe(dir);
   });
 
+  it('keeps both private directories while running and removes them only at process exit', async () => {
+    vi.stubEnv('WATCHMAN_GIT_BIN', customGit());
+    resetEffortTools();
+    delete (globalThis as Record<symbol, unknown>)[
+      Symbol.for('watchman.effort-tools.exit-cleanup')
+    ];
+    const realOnce = process.once.bind(process);
+    const exitHooks: (() => void)[] = [];
+    const once = vi.spyOn(process, 'once').mockImplementation(((
+      event: string,
+      listener: () => void,
+    ) => {
+      if (event !== 'exit') return realOnce(event, listener);
+      exitHooks.push(listener);
+      return process;
+    }) as typeof process.once);
+    try {
+      vi.resetModules();
+      const runtime = await import('./runtime');
+      const dir = runtime.effortGitBinding(runtime.resolveEffortTools())!;
+      const work = runtime.effortWorkDirectory()!;
+      expect(dir).toBeTruthy();
+      expect(work).toBeTruthy();
+      // One hook per process, however many directories or module copies there are.
+      expect(exitHooks).toHaveLength(1);
+      expect(runtime.effortGitBinding()).toBe(dir);
+      expect(existsSync(dir) && existsSync(work)).toBe(true);
+
+      exitHooks[0]!();
+      expect(existsSync(dir)).toBe(false);
+      expect(existsSync(work)).toBe(false);
+    } finally {
+      once.mockRestore();
+    }
+  });
+
   it('declines nen collection when git cannot be bound', async () => {
     vi.stubEnv('WATCHMAN_GIT_BIN', join(scratch(), 'missing-git'));
     vi.stubEnv('WATCHMAN_NEN_BIN', customGit());

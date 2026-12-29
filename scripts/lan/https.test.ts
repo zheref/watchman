@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { request as httpRequest, type IncomingMessage } from 'node:http';
-import { request as httpsRequest, type RequestOptions } from 'node:https';
+import { Server as HttpsServer, request as httpsRequest, type RequestOptions } from 'node:https';
 import { Server as NetServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -152,18 +152,27 @@ async function request(port: number, options: RequestOptions = {}, secure = fals
 }
 
 describe('Watchman HTTPS intranet', () => {
-  it('serves an empty fixed redirect and restricts authenticated TLS to read-only access', async () => {
+  it('binds plaintext to loopback only and restricts authenticated TLS to read-only access', async () => {
     const calls = substituteTestBinds();
     const started = await startServeProcess([], serveDeps());
     try {
       const localPort = portOf(calls[0]!.server);
       const tlsPort = started.running.tlsPort!;
-      const redirectPort = started.running.boundPort;
+      // Exactly two listeners: plaintext on loopback, HTTPS on the LAN address. No plaintext
+      // listener (redirect or otherwise) is ever bound to the LAN address.
       expect(calls.map(({ host, port }) => [host, port])).toEqual([
         ['127.0.0.1', 14777],
         [lanHost, 14778],
-        [lanHost, localPort],
       ]);
+      expect(calls[0]!.server).not.toBeInstanceOf(HttpsServer);
+      expect(calls[1]!.server).toBeInstanceOf(HttpsServer);
+      expect(
+        calls.filter(
+          ({ host, server }) => host !== '127.0.0.1' && !(server instanceof HttpsServer),
+        ),
+      ).toEqual([]);
+      expect(started.running.boundHost).toBe('127.0.0.1');
+      expect(started.running.boundPort).toBe(localPort);
       const tlsHost = `${lanHost}:${tlsPort}`;
       const spoofedHeaders = {
         authorization,
@@ -171,17 +180,10 @@ describe('Watchman HTTPS intranet', () => {
         'x-forwarded-for': '127.0.0.1',
         'x-forwarded-host': '127.0.0.1',
       };
-      const redirect = await request(redirectPort, {
-        path: '/?next=https://spoof.invalid/private',
-        headers: { ...spoofedHeaders, host: 'spoof.invalid' },
-      });
-      expect(redirect.status).toBe(308);
-      expect(redirect.headers.location).toBe(`https://${tlsHost}/`);
-      expect(redirect.headers['www-authenticate']).toBeUndefined();
-      expect(redirect.body).toBe('');
-      expect((await request(redirectPort, { method: 'HEAD' })).status).toBe(308);
-      expect((await request(redirectPort, { path: '/api/efforts/private' })).status).toBe(404);
-      expect((await request(redirectPort, { method: 'POST' })).status).toBe(405);
+      const challenge = await request(localPort);
+      expect(challenge.status).toBe(401);
+      expect(challenge.headers['www-authenticate']).toContain('Basic');
+      expect(challenge.headers.location).toBeUndefined();
 
       const denied = await request(tlsPort, { headers: { host: tlsHost } }, true);
       expect(denied.status).toBe(401);
@@ -274,7 +276,7 @@ describe('Watchman HTTPS intranet', () => {
     expect(calls.every(({ server }) => !server.listening)).toBe(true);
   });
 
-  it.each([2, 3])('rolls back every listener if bind %i fails', async (failAt) => {
+  it.each([1, 2])('rolls back every listener if bind %i fails', async (failAt) => {
     const busy = new NetServer();
     await new Promise<void>((resolve, reject) => {
       busy.once('error', reject);
