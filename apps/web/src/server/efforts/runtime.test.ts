@@ -1,5 +1,23 @@
-import { describe, expect, it } from 'vitest';
-import { assertReadOnlyCommand, isFullObjectId } from './runtime';
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  assertReadOnlyCommand,
+  childEnvironment,
+  isFullObjectId,
+  isXcrunShim,
+  realExecutable,
+  resolveTool,
+} from './runtime';
 
 const OID = 'a'.repeat(40);
 // Redaction fixtures are assembled at runtime so the source never carries a secret-shaped
@@ -74,5 +92,113 @@ describe('redaction', () => {
     const { redactedText } = await import('./runtime');
     const clean = redactedText(input)!;
     expect(clean).not.toContain(secret);
+  });
+});
+
+describe('real collector binaries', () => {
+  const dirs: string[] = [];
+  const scratch = () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'watchman-tools-')));
+    dirs.push(dir);
+    return dir;
+  };
+  const binary = (dir: string, name: string, body: string, mode = 0o755) => {
+    const path = join(dir, name);
+    writeFileSync(path, body);
+    chmodSync(path, mode);
+    return path;
+  };
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('detects an xcode-select shim by its libxcselect link, without running it', () => {
+    const dir = scratch();
+    const shim = binary(dir, 'git', 'MACHO\0/usr/lib/libxcselect.dylib\0');
+    const real = binary(dir, 'git-real', 'MACHO\0/usr/lib/libz.1.dylib\0');
+    expect(isXcrunShim(shim, 'linux')).toBe(true);
+    expect(isXcrunShim(real, 'linux')).toBe(false);
+    expect(realExecutable(shim, 'linux')).toBeUndefined();
+    expect(realExecutable(real, 'linux')).toBe(real);
+  });
+
+  it.runIf(process.platform === 'darwin' && existsSync('/usr/bin/git'))(
+    'treats the macOS /usr/bin/git stub as a shim',
+    () => {
+      expect(isXcrunShim('/usr/bin/git')).toBe(true);
+      expect(realExecutable('/usr/bin/git')).toBeUndefined();
+    },
+  );
+
+  it('rejects relative, missing, non-executable and directory candidates', () => {
+    const dir = scratch();
+    const plain = binary(dir, 'git', 'real', 0o644);
+    expect(realExecutable('git', 'linux')).toBeUndefined();
+    expect(realExecutable(join(dir, 'missing'), 'linux')).toBeUndefined();
+    expect(realExecutable(plain, 'linux')).toBeUndefined();
+    expect(realExecutable(dir, 'linux')).toBeUndefined();
+  });
+
+  it('skips a shim that comes first on PATH and resolves the real binary behind it', () => {
+    const shims = scratch();
+    const real = scratch();
+    binary(shims, 'git', 'libxcselect');
+    const git = binary(real, 'git', 'real git');
+    const env = { PATH: `${shims}:relative/bin:${real}` };
+    expect(resolveTool('git', { env, platform: 'linux', known: () => [] })).toBe(git);
+  });
+
+  it('prefers known real locations over PATH, and follows a symlink to its target', () => {
+    const known = scratch();
+    const onPath = scratch();
+    const target = binary(known, 'gh-2.0', 'real gh');
+    symlinkSync(target, join(known, 'gh'));
+    binary(onPath, 'gh', 'other gh');
+    const resolved = resolveTool('gh', {
+      env: { PATH: onPath },
+      platform: 'linux',
+      known: () => [join(known, 'gh')],
+    });
+    expect(resolved).toBe(realExecutable(target, 'linux'));
+  });
+
+  it('honours an explicit override and refuses (never falls back) when it names a shim', () => {
+    const dir = scratch();
+    const real = binary(dir, 'nen', 'real nen');
+    const shim = binary(dir, 'nen-shim', 'libxcselect');
+    const fallback = scratch();
+    binary(fallback, 'nen', 'fallback nen');
+    const opts = (override: string) => ({
+      env: { WATCHMAN_NEN_BIN: override, PATH: fallback },
+      platform: 'linux' as const,
+      known: () => [],
+    });
+    expect(resolveTool('nen', opts(real))).toBe(realExecutable(real, 'linux'));
+    expect(resolveTool('nen', opts(shim))).toBeUndefined();
+  });
+
+  it('returns nothing when only shims exist', () => {
+    const dir = scratch();
+    binary(dir, 'git', 'libxcselect');
+    expect(resolveTool('git', { env: { PATH: dir }, platform: 'linux', known: () => [] })).toBe(
+      undefined,
+    );
+  });
+
+  it('puts the real git first on a child PATH and pins pagers and prompts off', () => {
+    const env = childEnvironment(
+      'nen',
+      { git: '/opt/real/bin/git', nen: '/opt/nen/bin/nen' },
+      { PATH: '/usr/bin:/opt/real/bin:relative', HOME: '/home/u', GH_TOKEN: 'not-for-nen' },
+    );
+    expect(env.PATH).toBe('/opt/real/bin:/usr/bin');
+    expect(env.WATCHMAN_GIT_BIN).toBe('/opt/real/bin/git');
+    expect(env.GH_TOKEN).toBeUndefined();
+    expect(env).toMatchObject({
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_OPTIONAL_LOCKS: '0',
+      GIT_PAGER: 'cat',
+      GH_PROMPT_DISABLED: '1',
+    });
   });
 });

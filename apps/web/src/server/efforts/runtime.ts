@@ -1,17 +1,171 @@
 import 'server-only';
 
 import { execFile } from 'node:child_process';
-import { constants } from 'node:fs';
+import {
+  accessSync,
+  closeSync,
+  constants,
+  openSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
 import { open, readdir } from 'node:fs/promises';
-import { isAbsolute, relative, sep } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
-export type EffortCommand = (
-  tool: 'gh' | 'git' | 'nen',
-  args: string[],
-  cwd?: string,
-) => Promise<string>;
+export type EffortTool = 'gh' | 'git' | 'nen';
+export type EffortCommand = (tool: EffortTool, args: string[], cwd?: string) => Promise<string>;
+
+/** Explicit per-tool overrides; when set, the named binary must be real or the tool is refused. */
+export const TOOL_OVERRIDES: Readonly<Record<EffortTool, string>> = {
+  git: 'WATCHMAN_GIT_BIN',
+  gh: 'WATCHMAN_GH_BIN',
+  nen: 'WATCHMAN_NEN_BIN',
+};
+
+/** Known real install locations, tried before PATH so a shim earlier on PATH never wins. */
+export function knownToolLocations(tool: EffortTool, home: string | undefined): string[] {
+  if (tool === 'git')
+    return [
+      '/Library/Developer/CommandLineTools/usr/bin/git',
+      '/Applications/Xcode.app/Contents/Developer/usr/bin/git',
+      '/opt/homebrew/bin/git',
+      '/usr/local/bin/git',
+    ];
+  if (tool === 'gh') return ['/opt/homebrew/bin/gh', '/usr/local/bin/gh'];
+  return home && isAbsolute(home) ? [join(home, '.local', 'bin', 'nen')] : [];
+}
+
+/**
+ * True for Apple's xcode-select developer-tool shims. On macOS `/usr/bin/git` (and every other
+ * developer tool in `/usr/bin`) is a stub linked against libxcselect that launches xcrun, which
+ * can run xcodebuild and create an `xcrun_db` cache file — a write no Efforts read may cause.
+ * The file is only read, never executed.
+ */
+export function isXcrunShim(path: string, platform: NodeJS.Platform = process.platform): boolean {
+  const real = realpathSync(path);
+  if (platform === 'darwin' && dirname(real) === '/usr/bin') return true;
+  const fd = openSync(real, constants.O_RDONLY);
+  try {
+    // Mach-O load commands (dylib names) sit at the front of the first slice.
+    const head = Buffer.alloc(1024 * 1024);
+    const bytesRead = readSync(fd, head, 0, head.length, 0);
+    return head.subarray(0, bytesRead).includes('libxcselect');
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** The candidate's real path when it is an absolute, executable regular file and not a shim. */
+export function realExecutable(
+  candidate: string,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  if (!candidate || !isAbsolute(candidate)) return undefined;
+  try {
+    const real = realpathSync(candidate);
+    if (!statSync(real).isFile()) return undefined;
+    accessSync(real, constants.X_OK);
+    return isXcrunShim(real, platform) ? undefined : real;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface ToolResolutionOptions {
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  known?: (tool: EffortTool, home: string | undefined) => string[];
+}
+
+/**
+ * Resolve one collector tool to an absolute real binary, never by bare name. Order: explicit
+ * override (which must be real — an invalid override refuses the tool rather than falling back),
+ * known install locations, then PATH with shims skipped.
+ */
+export function resolveTool(
+  tool: EffortTool,
+  {
+    env = process.env,
+    platform = process.platform,
+    known = knownToolLocations,
+  }: ToolResolutionOptions = {},
+): string | undefined {
+  const override = env[TOOL_OVERRIDES[tool]];
+  if (override) return realExecutable(override, platform);
+  const fromPath = (env.PATH ?? '')
+    .split(delimiter)
+    .filter((entry) => isAbsolute(entry))
+    .map((entry) => join(entry, tool));
+  for (const candidate of [...known(tool, env.HOME), ...fromPath]) {
+    const real = realExecutable(candidate, platform);
+    if (real) return real;
+  }
+  return undefined;
+}
+
+let resolvedTools: Partial<Record<EffortTool, string | null>> = {};
+
+/** Resolve (once) every collector tool; called at server start, before any request is handled. */
+export function resolveEffortTools(): Readonly<Partial<Record<EffortTool, string | null>>> {
+  for (const tool of ['git', 'gh', 'nen'] as const)
+    if (!(tool in resolvedTools)) resolvedTools[tool] = resolveTool(tool) ?? null;
+  return resolvedTools;
+}
+
+/** Test seam: forget the memoised resolution. */
+export function resetEffortTools(): void {
+  resolvedTools = {};
+}
+
+/**
+ * The minimal environment a collector child runs with. PATH starts with the resolved real git's
+ * directory so a child (nen, gh) that runs `git` by name reaches the real binary before any shim.
+ */
+export function childEnvironment(
+  tool: EffortTool,
+  tools: Readonly<Partial<Record<EffortTool, string | null>>>,
+  env: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const git = tools.git;
+  const path = [...(git ? [dirname(git)] : []), ...(env.PATH ?? '').split(delimiter)]
+    .filter((entry, i, all) => entry && isAbsolute(entry) && all.indexOf(entry) === i)
+    .join(delimiter);
+  return {
+    NODE_ENV: env.NODE_ENV,
+    PATH: path,
+    HOME: env.HOME,
+    LANG: env.LANG,
+    LC_ALL: env.LC_ALL,
+    XDG_CONFIG_HOME: env.XDG_CONFIG_HOME,
+    XDG_STATE_HOME: env.XDG_STATE_HOME,
+    ...(tool === 'gh'
+      ? {
+          GH_CONFIG_DIR: env.GH_CONFIG_DIR,
+          GH_TOKEN: env.GH_TOKEN,
+          GITHUB_TOKEN: env.GITHUB_TOKEN,
+        }
+      : {}),
+    GH_PROMPT_DISABLED: '1',
+    GH_NO_UPDATE_NOTIFIER: '1',
+    GH_NO_EXTENSION_UPDATE_NOTIFIER: '1',
+    GH_SPINNER_DISABLED: '1',
+    GH_PAGER: 'cat',
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_OPTIONAL_LOCKS: '0',
+    // A partial clone must never lazily fetch (and write) missing objects during a read.
+    GIT_NO_LAZY_FETCH: '1',
+    GIT_NO_REPLACE_OBJECTS: '1',
+    GIT_PAGER: 'cat',
+    PAGER: 'cat',
+    GIT_ASKPASS: '',
+    SSH_ASKPASS: '',
+    // Tell children that honour it which git is the real one.
+    ...(git ? { WATCHMAN_GIT_BIN: git } : {}),
+  };
+}
 
 export async function inBatches<T, R>(
   input: readonly T[],
@@ -58,7 +212,7 @@ function sameArgs(args: readonly string[], expected: readonly string[]): boolean
  * The complete set of external reads the Efforts collector may run. Anything else is refused
  * before a process starts, so no git, gh or nen invocation can write, fetch or launch a helper.
  */
-export function assertReadOnlyCommand(tool: 'gh' | 'git' | 'nen', args: readonly string[]): void {
+export function assertReadOnlyCommand(tool: EffortTool, args: readonly string[]): void {
   const refuse = (): never => {
     throw new Error(`refused non-read-only ${tool} invocation`);
   };
@@ -112,35 +266,12 @@ export const command: EffortCommand = async (tool, args, cwd) => {
   if (running < 8) running += 1;
   else await new Promise<void>((resolve) => waiting.push(resolve));
   try {
-    const env = {
-      NODE_ENV: process.env.NODE_ENV,
-      PATH: process.env.PATH,
-      HOME: process.env.HOME,
-      LANG: process.env.LANG,
-      LC_ALL: process.env.LC_ALL,
-      XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
-      XDG_STATE_HOME: process.env.XDG_STATE_HOME,
-      ...(tool === 'gh'
-        ? {
-            GH_CONFIG_DIR: process.env.GH_CONFIG_DIR,
-            GH_TOKEN: process.env.GH_TOKEN,
-            GITHUB_TOKEN: process.env.GITHUB_TOKEN,
-          }
-        : {}),
-      GH_PROMPT_DISABLED: '1',
-      GH_NO_UPDATE_NOTIFIER: '1',
-      GH_NO_EXTENSION_UPDATE_NOTIFIER: '1',
-      GH_SPINNER_DISABLED: '1',
-      GIT_TERMINAL_PROMPT: '0',
-      GIT_OPTIONAL_LOCKS: '0',
-      // A partial clone must never lazily fetch (and write) missing objects during a read.
-      GIT_NO_LAZY_FETCH: '1',
-      GIT_NO_REPLACE_OBJECTS: '1',
-      GIT_ASKPASS: '',
-      SSH_ASKPASS: '',
-    };
+    const tools = resolveEffortTools();
+    const binary = tools[tool];
+    if (!binary) throw new Error(`${tool} is unavailable: no real executable was found`);
+    const env = childEnvironment(tool, tools);
     const argv = tool === 'git' ? [...GIT_READ_ONLY_CONFIG, ...args] : args;
-    const { stdout } = await exec(tool, argv, {
+    const { stdout } = await exec(binary, argv, {
       cwd,
       env,
       timeout: 18_000,
