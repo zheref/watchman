@@ -55,63 +55,58 @@ async function expectMenuInViewport(page: Page) {
   expect(box!.y + box!.height).toBeLessThanOrEqual(viewport.height);
 }
 
-test('arrow cursor, hover feedback, focus, and editing work together', async ({
-  browserName,
+test('the Efforts surface uses one arrow cursor and hover tint; snapshot tiles keep theirs', async ({
   page,
 }) => {
   await page.goto('/');
-  await expect(page.getByTestId('live-effort-status')).toContainText('Efforts collected');
-  const button = page.getByRole('button', { name: 'Customise tiles' });
-  const heading = page.getByRole('heading', { name: 'start', level: 1 });
-  for (const item of [button, heading, page.getByRole('link', { name: 'Attention details' })]) {
-    await expect(item).toHaveCSS('cursor', 'default');
-  }
-  const normal = await button.evaluate((el) => getComputedStyle(el).backgroundImage);
-  await button.hover();
-  await expect
-    .poll(() => button.evaluate((el) => getComputedStyle(el).backgroundImage))
-    .not.toBe(normal);
-  await button.click();
-  await expect(page.getByRole('button', { name: 'Move Attention up' })).toHaveCSS(
+  // The snapshot dashboard keeps its established pointer and hover behaviour.
+  const customise = page.getByRole('button', { name: 'Customise tiles' });
+  await expect(customise).toHaveCSS('cursor', 'pointer');
+  await expect(page.getByRole('link', { name: 'Attention details' })).toHaveCSS(
     'cursor',
-    'default',
+    'pointer',
   );
-  await page.getByRole('button', { name: 'Done customising' }).focus();
-  await page.keyboard.press(browserName === 'webkit' ? 'Alt+Tab' : 'Tab');
-  await expect(page.getByRole('checkbox', { name: 'Show Attention' })).toBeFocused();
+
   await page.goto('/efforts');
+  await expect(page.getByTestId('live-effort-status')).toContainText('Efforts collected');
   const search = page.getByLabel('Search efforts');
   await expect(search).toHaveCSS('cursor', 'default');
+  const normal = await search.evaluate((el) => getComputedStyle(el).backgroundImage);
+  await search.hover();
+  await expect
+    .poll(() => search.evaluate((el) => getComputedStyle(el).backgroundImage))
+    .not.toBe(normal);
   await search.fill('shell');
   await expect(search).toHaveValue('shell');
   await search.clear();
 });
 
-test('stretched dashboard tile lights up without stealing its inner link', async ({ page }) => {
+test('a snapshot tile keeps its inner links reachable and opens its drill-down', async ({
+  page,
+}) => {
   await page.goto('/');
-  await expect(page.getByTestId('live-effort-status')).toContainText('Efforts collected');
   const tile = page.locator('[data-tile-slot="attention"] [data-part="root"]');
   const inner = tile.locator('[data-part="body"] a').first();
-  const normal = await tile.evaluate((el) => getComputedStyle(el).backgroundImage);
-  await inner.hover();
-  await expect
-    .poll(() => tile.evaluate((el) => getComputedStyle(el).backgroundImage))
-    .not.toBe(normal);
-  const href = await inner.getAttribute('href');
-  expect(href).toBeTruthy();
+  await inner.scrollIntoViewIfNeeded();
+  expect(await inner.getAttribute('href')).toBeTruthy();
   expect(
     await inner.evaluate((el) => {
       const r = el.getBoundingClientRect();
       return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
     }),
   ).toBe(true);
+  await page.evaluate(() =>
+    Promise.all(document.getAnimations().map((animation) => animation.finished)),
+  );
+  await page.locator('[data-tile-slot="flow"] [data-part="caption"]').click();
+  await expect(page).toHaveURL('/flow');
 });
 
 test('pointer drag selects ordinary text and copies exactly that selection', async ({ page }) => {
   await stubClipboard(page);
-  await page.goto('/');
+  await page.goto('/efforts');
   await expect(page.getByTestId('live-effort-status')).toContainText('Efforts collected');
-  const heading = page.getByRole('heading', { name: 'start', level: 1 });
+  const heading = page.getByRole('heading', { name: 'efforts', level: 1 });
   await heading.scrollIntoViewIfNeeded();
   const box = (await heading.boundingBox())!;
   await page.mouse.move(box.x + 2, box.y + box.height / 2);
@@ -133,9 +128,9 @@ test.describe('mobile selection', () => {
   test.use({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true });
   test('keeps the selection menu in view and copies exact text', async ({ page }) => {
     await stubClipboard(page);
-    await page.goto('/');
+    await page.goto('/efforts');
     await expect(page.getByTestId('live-effort-status')).toContainText('Efforts collected');
-    const heading = page.getByRole('heading', { name: 'start', level: 1 });
+    const heading = page.getByRole('heading', { name: 'efforts', level: 1 });
     await heading.scrollIntoViewIfNeeded();
     const selection = await heading.evaluate((el) => {
       const range = document.createRange();
@@ -153,39 +148,9 @@ test.describe('mobile selection', () => {
   });
 });
 
-test('dragging across dashboard tile text selects it without navigating', async ({ page }) => {
-  await page.goto('/');
-  await expect(page.getByTestId('live-effort-status')).toContainText('Efforts collected');
-  const tile = page.locator('[data-tile-slot="flow"] [data-part="root"]');
-  const text = tile.locator('[data-part="caption"]');
-  await text.scrollIntoViewIfNeeded();
-  await page.evaluate(() =>
-    Promise.all(document.getAnimations().map((animation) => animation.finished)),
-  );
-  const box = await text.evaluate((element) => {
-    const range = document.createRange();
-    range.selectNodeContents(element);
-    const rect = range.getClientRects()[0]!;
-    return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
-  });
-  await page.mouse.move(box.x + 2, box.y + box.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(box.x + Math.min(box.width - 2, 120), box.y + box.height / 2, {
-    steps: 12,
-  });
-  await page.mouse.up();
-  expect(
-    (await page.evaluate(() => window.getSelection()?.toString() ?? '')).length,
-  ).toBeGreaterThan(0);
-  await expect(page).toHaveURL('/');
-  await page.evaluate(() => window.getSelection()?.removeAllRanges());
-  await text.click();
-  await expect(page).toHaveURL('/flow');
-});
-
 test('Select All copies page text while the Copy popup is already open', async ({ page }) => {
   await stubClipboard(page);
-  await page.goto('/');
+  await page.goto('/efforts');
   await expect(page.getByTestId('live-effort-status')).toContainText('Efforts collected');
   const status = page.getByRole('region', { name: 'Data status' });
   await status.scrollIntoViewIfNeeded();
@@ -210,9 +175,9 @@ test('copies a selected link, selects page text, and clears without navigating',
   page,
 }) => {
   await stubClipboard(page);
-  await page.goto('/');
+  await page.goto('/efforts');
   await expect(page.getByTestId('live-effort-status')).toContainText('Efforts collected');
-  const link = page.getByRole('link', { name: 'Attention details' });
+  const link = page.getByRole('link', { name: 'attention', exact: true });
   await link.scrollIntoViewIfNeeded();
   const href = await link.evaluate((element) => {
     window.getSelection()?.selectAllChildren(element);
@@ -222,7 +187,7 @@ test('copies a selected link, selects page text, and clears without navigating',
   await menu.getByRole('menuitem', { name: 'Copy link' }).click();
   await expect.poll(() => copiedText(page)).toBe(href);
   await expect(page.getByRole('status').filter({ hasText: 'Link copied' })).toBeVisible();
-  await expect(page).toHaveURL('/');
+  await expect(page).toHaveURL('/efforts');
 
   await menu.getByRole('menuitem', { name: 'Select all' }).click();
   const selection = await page.evaluate(() => window.getSelection()?.toString() ?? '');
@@ -270,9 +235,9 @@ test('opens and traverses the menu over a text field using the keyboard', async 
 });
 
 test('dragging over the same text reopens Copy after Escape', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/efforts');
   await expect(page.getByTestId('live-effort-status')).toContainText('Efforts collected');
-  const heading = page.getByRole('heading', { name: 'start', level: 1 });
+  const heading = page.getByRole('heading', { name: 'efforts', level: 1 });
   await heading.scrollIntoViewIfNeeded();
   const box = (await heading.boundingBox())!;
   const y = box.y + box.height / 2;

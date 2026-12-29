@@ -1,5 +1,5 @@
 import { defineSlotRecipe } from '@chakra-ui/react';
-import { ACCENT_NAMES, HOVER_OPACITY, TILE_HOVER_OPACITY } from '../palette';
+import { ACCENT_NAMES, type Accent } from '../palette';
 
 /**
  * The Metro tile: a flat, square, single-colour block on the grid. Sizes follow the Modern UI
@@ -8,16 +8,8 @@ import { ACCENT_NAMES, HOVER_OPACITY, TILE_HOVER_OPACITY } from '../palette';
  * in the footer slot.
  */
 const accentVariants = Object.fromEntries(
-  ACCENT_NAMES.map((name) => [
-    name,
-    {
-      root: {
-        bg: `tile.${name}`,
-        '--watchman-tile-hover-opacity': TILE_HOVER_OPACITY[name] ?? HOVER_OPACITY,
-      },
-    },
-  ]),
-);
+  ACCENT_NAMES.map((name) => [name, { root: { bg: `tile.${name}` } }]),
+) as Record<Accent, { root: { bg: string } }>;
 
 export const tileRecipe = defineSlotRecipe({
   className: 'metro-tile',
@@ -48,16 +40,19 @@ export const tileRecipe = defineSlotRecipe({
         transitionProperty: 'transform',
         transitionDuration: 'fast',
         transitionTimingFunction: 'metro',
+        _active: { transform: 'scale(0.97)' },
       },
       // Pressed and hover cues that do not depend on motion (reduced-motion users get them too).
-      // Darkening only raises the white text's contrast; hover is shared by all controls.
+      // Darkening only raises the white text's contrast; the hover cue is an inset white edge.
       _active: { filter: 'brightness(0.85)' },
+      '&:is(a):hover': { boxShadow: 'inset 0 0 0 2px {colors.tile.fg}' },
       _focusVisible: {
         outlineWidth: '3px',
         outlineStyle: 'solid',
         outlineColor: 'focusRing',
         outlineOffset: '3px',
       },
+      _hover: { '& [data-part=title]': { textDecoration: 'underline' } },
     },
     header: {
       display: 'flex',
@@ -133,10 +128,8 @@ export const tileRecipe = defineSlotRecipe({
       noData: {
         root: {
           bg: 'tile.noData',
-          '--watchman-tile-hover-opacity': HOVER_OPACITY,
-          '--watchman-tile-pattern':
+          backgroundImage:
             'repeating-linear-gradient(135deg, transparent 0 12px, {colors.tile.noDataStripe} 12px 24px)',
-          backgroundImage: 'var(--watchman-tile-pattern)',
         },
         value: { fontSize: '2xl', fontWeight: 'normal' },
       },

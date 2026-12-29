@@ -1,5 +1,6 @@
 import { DAY_MS, describeAge, formatAsOf, toMillis } from '@watchman/core';
 import type { ReactNode } from 'react';
+import { chakra } from '@chakra-ui/react';
 import { PageShell, PivotHeader } from '@/components/metro';
 import type { DashboardData } from '@/lib/dashboard-data';
 import { Badge, Notice, StatusBar } from './parts';
@@ -18,32 +19,67 @@ export const VIEWS: { view: DashboardView; label: string; href: string }[] = [
 /** A real snapshot older than this at the last read gets a caution under the header. */
 export const STALE_SNAPSHOT_MS = DAY_MS;
 
-export function DashboardShell({ view, children }: { view: DashboardView; children: ReactNode }) {
+/**
+ * The frame every dashboard view shares: the pivot (start and the four drill-downs, the current
+ * one marked), the data stamp — the snapshot's as-of time, where it came from and when this
+ * server last read it — a visible "synthetic" badge on synthetic data, and a notice when the
+ * configured snapshot could not be shown or is old. Read-only: there is nothing to act on here
+ * but links.
+ */
+function DashboardPivot({ view, title }: { view: DashboardView; title: string }) {
+  return (
+    <PivotHeader
+      eyebrow="Almighty"
+      title={title}
+      navLabel="Dashboard views"
+      items={VIEWS.map((v) => ({
+        label: v.label,
+        href: v.href,
+        current: v.view === view,
+      }))}
+    />
+  );
+}
+
+/**
+ * The frame for the live Efforts tab: the same pivot as the snapshot views, without the snapshot
+ * stamp, because the board carries its own collection status. Read-only, like every view.
+ */
+export function EffortsShell({ children }: { children: ReactNode }) {
   return (
     <PageShell
-      header={
-        <PivotHeader
-          eyebrow="Almighty"
-          title={view}
-          navLabel="Dashboard views"
-          items={VIEWS.map((v) => ({
-            label: v.label,
-            href: v.href,
-            current: v.view === view,
-          }))}
-        />
-      }
+      header={<DashboardPivot view="efforts" title="efforts" />}
+      footer={<>Read-only. Effort data is collected live; nothing here writes or launches work.</>}
     >
-      {children}
+      <chakra.div data-interaction-surface="efforts">{children}</chakra.div>
     </PageShell>
   );
 }
 
-export function SnapshotDemo({ data, children }: { data: DashboardData; children: ReactNode }) {
+export function DashboardShell({
+  view,
+  title,
+  data,
+  children,
+}: {
+  view: DashboardView;
+  title: string;
+  data: DashboardData;
+  children: ReactNode;
+}) {
   const { snapshot } = data;
   const age = toMillis(data.read_at) - toMillis(snapshot.generated_at);
   return (
-    <>
+    <PageShell
+      header={<DashboardPivot view={view} title={title} />}
+      footer={
+        <>
+          Read-only. Every figure carries its source and the time it was true; “no data” means the
+          source did not report it, never zero. Relative times are measured from the data’s as-of
+          time.
+        </>
+      }
+    >
       <StatusBar>
         {snapshot.synthetic === true ? <Badge tone="warn">synthetic data</Badge> : null}
         <span data-testid="page-as-of">
@@ -76,6 +112,6 @@ export function SnapshotDemo({ data, children }: { data: DashboardData; children
         </Notice>
       ) : null}
       {children}
-    </>
+    </PageShell>
   );
 }

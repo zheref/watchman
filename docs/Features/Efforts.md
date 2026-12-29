@@ -1,7 +1,9 @@
 # Efforts
 
-The **Efforts** tab follows **Start** in the web pivot and opens `/efforts`. Dashboard links of
-the form `/efforts?effort=<id>` open the matching folded effort. **All efforts** returns to the
+The **Efforts** tab follows **Start** in the web pivot and opens `/efforts`. Links of the form
+`/efforts?effort=<id>` open the matching folded effort. The Efforts tab is additive: Start and the
+Attention, Flow, Spend and Metrics drill-downs keep reading the saved snapshot and never depend on
+the live collection, so an Efforts outage cannot blank them. **All efforts** returns to the
 board, which supports project families, filters, tile/list/panorama views, and older history.
 
 ```mermaid

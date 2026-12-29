@@ -46,7 +46,13 @@ export function TileList({ items }: { items: TileListItem[] }) {
                 minHeight="11"
                 py="1"
                 color="inherit"
-                textUnderlineOffset="3px"
+                textDecoration="none"
+                css={{
+                  '& > span:first-of-type': {
+                    textDecoration: 'underline',
+                    textUnderlineOffset: '3px',
+                  },
+                }}
                 _focusVisible={{
                   outline: '2px solid',
                   outlineColor: 'focusRing',

@@ -46,46 +46,37 @@ const textStyles = defineTextStyles({
 });
 
 const enabled = ':not(:disabled, [aria-disabled=true], [data-disabled])';
-const tileRoot = '[data-part=root][data-state]';
-const linkedTile = `${tileRoot}:is(a[href], :has([data-part=title-link][href]${enabled}))${enabled}`;
-const normalLink = `a[href]:not([data-part=pivot-link], [data-part=title-link], ${tileRoot})`;
+/**
+ * The live Efforts surface carries its own interaction layer: one arrow cursor and a shared hover
+ * tint painted as a background layer. It is scoped to that surface so the snapshot tiles and
+ * drill-downs keep their established look and behaviour.
+ */
+export const EFFORTS_SURFACE = '[data-interaction-surface=efforts]';
+const normalLink = `a[href]:not([data-part=pivot-link], [data-part=title-link])`;
 const enabledAction = `:is(${normalLink}, button, summary, select, textarea, input:not([type=hidden]), [role=button], [role=link])${enabled}`;
-const tileHoverOpacity = `var(--watchman-tile-hover-opacity, ${HOVER_OPACITY})`;
-
-function hoverBackground(opacity: number | string) {
-  const tint = `rgb(255 255 255 / ${opacity})`;
-  return `linear-gradient(${tint}, ${tint})`;
-}
+const tint = `rgb(255 255 255 / ${HOVER_OPACITY})`;
 
 const config = defineConfig({
   globalCss: {
     'html, body': { bg: 'bg', color: 'fg', fontFamily: 'body' },
     '::selection': { bg: 'tile.cobalt', color: 'tile.fg' },
-    // Keep selection and editing native while using the same arrow throughout the interface.
+    // Belt and braces beside every recipe's `_motionSafe`: no motion for anyone who asked for none.
     '*, *::before, *::after': {
-      cursor: 'default !important',
       _motionReduce: {
         animationDuration: '0.01ms !important',
         animationIterationCount: '1 !important',
-        transitionDuration: '0s !important',
+        transitionDuration: '0.01ms !important',
         scrollBehavior: 'auto !important',
       },
     },
-    // Paint the tint as a background layer so foreground text and focus are unaffected.
-    [`${enabledAction}:not(${linkedTile} [data-part=body] a[href]):hover`]: {
-      '@media (hover: hover)': {
-        backgroundImage: `${hoverBackground(tileHoverOpacity)} !important`,
-      },
+    [`${EFFORTS_SURFACE}, ${EFFORTS_SURFACE} *, ${EFFORTS_SURFACE} *::before, ${EFFORTS_SURFACE} *::after`]:
+      { cursor: 'default !important' },
+    [`${EFFORTS_SURFACE} ${enabledAction}:hover`]: {
+      '@media (hover: hover)': { backgroundImage: `linear-gradient(${tint}, ${tint}) !important` },
     },
-    [`${linkedTile}:hover`]: {
-      '@media (hover: hover)': {
-        backgroundImage: `${hoverBackground(tileHoverOpacity)}, var(--watchman-tile-pattern, none) !important`,
-      },
+    [`${EFFORTS_SURFACE} ${normalLink}${enabled}:hover`]: {
+      '@media (hover: hover)': { textDecoration: 'underline' },
     },
-    [`${linkedTile}:hover:not(:has([data-part=body] a[href]:hover)) [data-part=title], ${normalLink}${enabled}:hover`]:
-      {
-        '@media (hover: hover)': { textDecoration: 'underline' },
-      },
   },
   theme: {
     tokens: {

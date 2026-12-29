@@ -1,10 +1,10 @@
 import type { Metadata } from 'next';
-import { DashboardShell } from '@/components/dashboard/DashboardShell';
+import { EffortsShell } from '@/components/dashboard/DashboardShell';
 import { EffortBoard } from '@/components/efforts/EffortBoard';
 
 export const metadata: Metadata = {
   title: 'Efforts · Almighty',
-  description: 'Track and manage live efforts across projects.',
+  description: 'Read-only view of live efforts across projects.',
 };
 
 export default async function EffortsPage({
@@ -14,11 +14,11 @@ export default async function EffortsPage({
 }) {
   const { effort } = await searchParams;
   return (
-    <DashboardShell view="efforts">
+    <EffortsShell>
       <EffortBoard
         key={typeof effort === 'string' ? effort : undefined}
         effortId={typeof effort === 'string' ? effort : undefined}
       />
-    </DashboardShell>
+    </EffortsShell>
   );
 }

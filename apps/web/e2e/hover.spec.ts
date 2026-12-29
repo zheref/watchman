@@ -20,7 +20,7 @@ async function backgroundBrightness(surface: Locator) {
   }, png.toString('base64'));
 }
 
-test('linked dashboard tiles and effort controls visibly brighten in reduced motion', async ({
+test('effort controls visibly brighten in reduced motion, and snapshot tiles keep their hover', async ({
   page,
 }) => {
   await page.route('**/api/efforts**', (route) =>
@@ -49,25 +49,14 @@ test('linked dashboard tiles and effort controls visibly brighten in reduced mot
     }),
   );
   await page.goto('/');
-  await expect(page.getByTestId('live-effort-status')).toContainText('Efforts collected');
+  // Snapshot tiles keep their established hover: no tint layer is painted over them.
   const tile = page.locator('[data-tile-slot="attention"] [data-part="root"]');
-  const innerLink = tile.locator('[data-part="body"] a').first();
-  const button = page.getByRole('button', { name: 'Customise tiles' });
+  await tile.scrollIntoViewIfNeeded();
+  await tile.locator('[data-part="body"] a').first().hover();
+  await expect(tile).toHaveCSS('background-image', 'none');
 
-  const targets = [
-    [tile, innerLink],
-    [button, button],
-  ] as const;
-  for (const [surface, hoverTarget] of targets) {
-    await surface.scrollIntoViewIfNeeded();
-    await page.mouse.move(0, 0);
-    await expect(surface).toHaveCSS('background-image', 'none');
-    const normal = await backgroundBrightness(surface);
-    await hoverTarget.hover();
-    await expect(surface).toHaveCSS('background-image', /linear-gradient/);
-    expect(await backgroundBrightness(surface)).toBeGreaterThan(normal);
-  }
   await page.goto('/efforts');
+  await expect(page.getByTestId('live-effort-status')).toContainText('Efforts collected');
   for (const surface of [
     page.getByRole('textbox', { name: 'Search efforts' }),
     page.getByRole('combobox', { name: 'Filter status' }),
@@ -80,23 +69,6 @@ test('linked dashboard tiles and effort controls visibly brighten in reduced mot
     await expect(surface).toHaveCSS('background-image', /linear-gradient/);
     expect(await backgroundBrightness(surface)).toBeGreaterThan(normal);
   }
-});
-
-test('direct link tiles brighten while static tiles retain their resting style', async ({
-  page,
-}) => {
-  await page.goto('/theme');
-  const linked = page.getByRole('link', { name: /Linked/ });
-  await linked.scrollIntoViewIfNeeded();
-  const normal = await backgroundBrightness(linked);
-  await linked.hover();
-  await expect(linked).toHaveCSS('background-image', /linear-gradient/);
-  expect(await backgroundBrightness(linked)).toBeGreaterThan(normal);
-
-  const staticTile = page.getByRole('article', { name: 'Small' });
-  await staticTile.hover();
-  await expect(staticTile).toHaveCSS('background-image', 'none');
-  await expect(staticTile.getByRole('heading')).toHaveCSS('text-decoration-line', 'none');
 });
 
 test('pivot hover changes only the foreground and retains the current view indicator', async ({
@@ -118,22 +90,13 @@ test('pivot hover changes only the foreground and retains the current view indic
   await expect(current).toHaveCSS('text-decoration-line', 'underline');
 });
 
-test('regular links show an underline and a highlight on hover', async ({ page }) => {
+test('drill-down links keep their resting underline and gain no tint on hover', async ({
+  page,
+}) => {
   await page.goto('/attention');
   const back = page.getByRole('link', { name: 'Back to start' });
-  await expect(back).toHaveCSS('text-decoration-line', 'none');
-  await expect(back).toHaveCSS('background-image', 'none');
+  await expect(back).toHaveCSS('text-decoration-line', 'underline');
   await back.hover();
   await expect(back).toHaveCSS('text-decoration-line', 'underline');
-  await expect(back).toHaveCSS('background-image', /linear-gradient/);
-
-  await page.goto('/theme');
-  const staticTile = page.getByRole('article', { name: 'Attention' });
-  const link = staticTile.getByRole('link').first();
-  await expect(link).toHaveCSS('text-decoration-line', 'none');
-  await expect(link).toHaveCSS('background-image', 'none');
-  await link.hover();
-  await expect(link).toHaveCSS('text-decoration-line', 'underline');
-  await expect(link).toHaveCSS('background-image', /linear-gradient/);
-  await expect(staticTile).toHaveCSS('background-image', 'none');
+  await expect(back).toHaveCSS('background-image', 'none');
 });

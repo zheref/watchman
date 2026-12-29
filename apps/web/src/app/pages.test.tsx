@@ -15,11 +15,8 @@ import Home from './page';
 import SpendPage from './spend/page';
 import ThemePreview from './theme/page';
 
-const state = vi.hoisted(() => ({ data: null as DashboardData | null, authenticated: false }));
+const state = vi.hoisted(() => ({ data: null as DashboardData | null }));
 vi.mock('@/server/dashboard', () => ({ getDashboardData: () => Promise.resolve(state.data) }));
-vi.mock('@/server/efforts/access', () => ({
-  currentEffortAccess: () => ({ authenticated: state.authenticated }),
-}));
 
 const READ_AT = '2026-01-14T16:00:00Z';
 const fileData = (snapshot: Snapshot, read_at = READ_AT): DashboardData => ({
@@ -35,7 +32,6 @@ const never = (): never => {
 };
 
 beforeEach(() => {
-  state.authenticated = false;
   state.data = {
     snapshot: fullSnapshot,
     origin: 'synthetic-fixture',
@@ -222,8 +218,8 @@ describe('drill-downs', () => {
     );
   });
 
-  it('dashboard drill-downs have no write controls', async () => {
-    for (const page of [AttentionPage, FlowPage, SpendPage, MetricsPage]) {
+  it('read-only: no form, no write control anywhere', async () => {
+    for (const page of [Home, AttentionPage, FlowPage, SpendPage, MetricsPage]) {
       const html = await render(page);
       expect(html).not.toMatch(/<form|method="post"/i);
       // The only buttons are the layout controls; every action is a link out.
@@ -237,53 +233,35 @@ describe('drill-downs', () => {
   });
 });
 
-describe('authenticated dashboard routes', () => {
-  it('renders only the shared page title and keeps the Efforts board off Start', async () => {
-    state.authenticated = true;
-    const start = await render(Home);
+describe('efforts tab', () => {
+  const pivotHrefs = (html: string) =>
+    [
+      ...(/aria-label="Dashboard views"[^>]*>(.*?)<\/nav>/.exec(html)?.[1] ?? '').matchAll(
+        /href="([^"]+)"/g,
+      ),
+    ].map((match) => match[1]);
+
+  it('sits beside the snapshot views in the pivot without replacing any of them', async () => {
     const efforts = renderMarkup(await EffortsPage({ searchParams: Promise.resolve({}) }));
-    expect(start.match(/<h1[ >]/g)).toHaveLength(1);
     expect(efforts.match(/<h1[ >]/g)).toHaveLength(1);
-    expect(start).not.toContain('aria-label="Effort board"');
     expect(efforts).toContain('aria-label="Effort board"');
     expect(efforts).toMatch(/href="\/efforts"[^>]*aria-current="page"/);
-    const pivot = /aria-label="Dashboard views"[^>]*>(.*?)<\/nav>/.exec(start)?.[1] ?? '';
-    expect([...pivot.matchAll(/href="([^"]+)"/g)].map((match) => match[1])).toEqual([
-      '/',
-      '/efforts',
-      '/attention',
-      '/flow',
-      '/spend',
-      '/metrics',
-    ]);
-  });
-
-  it('omits demo snapshots on initial render and keeps measurement gaps explicit', async () => {
-    state.authenticated = true;
+    expect(efforts).not.toMatch(/<form|method="post"/i);
     for (const page of [Home, AttentionPage, FlowPage, SpendPage, MetricsPage]) {
       const html = await render(page);
-      expect(html).not.toContain('synthetic data');
-      expect(html).not.toContain('page-as-of');
-      expect(html).not.toContain('example.com');
-      expect(html).toContain('live-effort-status');
+      expect(pivotHrefs(html)).toEqual([
+        '/',
+        '/efforts',
+        '/attention',
+        '/flow',
+        '/spend',
+        '/metrics',
+      ]);
+      // The snapshot views stay snapshot-backed: stamped, and never waiting on the live feed.
+      expect(html).toContain('data-testid="page-as-of"');
+      expect(html).not.toContain('aria-label="Effort board"');
+      expect(html).not.toContain('live-effort-status');
     }
-    expect(await render(SpendPage)).toContain('No measured cost or quota snapshot is available.');
-    expect(await render(MetricsPage)).toContain('No measured quality snapshot is available.');
-  });
-
-  it('shows recorded cost and quality separately and stamps each with its date', async () => {
-    state.authenticated = true;
-    state.data = fileData(assertSnapshot({ ...full, synthetic: undefined }));
-    const spend = await render(SpendPage);
-    expect(spend).toContain('$60.00');
-    expect(spend).toContain('cost and quota snapshot');
-    expect(spend).toContain('file:snapshot-2026-01-14T15-00-00Z.json');
-    expect(spend).not.toContain('>This month<');
-    state.data = fileData(assertSnapshot({ ...sparse, synthetic: undefined }));
-    const metrics = await render(MetricsPage);
-    expect(metrics).toContain('quality snapshot');
-    expect(metrics).toContain('of 16 reported');
-    expect(metrics).toContain('2026-01-14');
   });
 });
 
