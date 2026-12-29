@@ -251,6 +251,50 @@ function issueId(value: unknown, codes: Readonly<Record<string, unknown>>): stri
     : undefined;
 }
 
+/**
+ * Known Hatsu phase names. The phase reaches shared viewers inside the structured note, so only
+ * a known name — or two joined by a colon, such as `mukai:review` — is kept; anything else,
+ * however identifier-shaped, becomes a generic label.
+ */
+const PHASES = new Set([
+  'aka',
+  'ao',
+  'breath',
+  'build',
+  'byakugan',
+  'classify',
+  'cleanup',
+  'direct',
+  'en',
+  'file',
+  'futon',
+  'getsuga',
+  'gyo',
+  'hanten',
+  'kagutsuchi',
+  'kazaana',
+  'kokusen',
+  'kotoamatsukami',
+  'mugetsu',
+  'mukai',
+  'murasaki',
+  'rasengan',
+  'ren',
+  'review',
+  'rikugan',
+  'sharingan',
+  'shibari',
+  'susanoo',
+  'ten',
+  'tsukuyomi',
+]);
+
+export function phaseName(value: unknown): string {
+  if (typeof value !== 'string') return 'Recorded phase';
+  const parts = value.split(':');
+  return parts.length <= 2 && parts.every((part) => PHASES.has(part)) ? value : 'Recorded phase';
+}
+
 export function phaseEffort(
   repo: RegisteredRepository,
   row: PhaseRead,
@@ -264,12 +308,7 @@ export function phaseEffort(
   if (row.state !== 'ok' || !row.effort || !latest || !updatedAt) return null;
   const assignedIssue = issueId(row.effort, codes);
   const branch = !assignedIssue && row.effort.includes('/') ? row.effort : undefined;
-  // The phase name reaches shared viewers inside the structured note, so only a plain
-  // identifier (`ren`, `hanten`, `mukai:review`) is kept; anything else is replaced.
-  const phase =
-    typeof latest.phase === 'string' && /^[a-z][a-z0-9:-]{0,39}$/.test(latest.phase)
-      ? latest.phase
-      : 'Recorded phase';
+  const phase = phaseName(latest.phase);
   const entry = Array.isArray(ledger.phases) ? object(ledger.phases.at(-1)) : {};
   const status = latest.exitCode
     ? 'blocked'

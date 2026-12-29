@@ -564,10 +564,19 @@ export function redactedText(value: unknown, limit = 400): string | undefined {
 
 /**
  * Structured metadata allowlists. Model, effort and surface come from free-form log and ledger
- * fields, so anything that is not a recognisable value is omitted rather than redacted.
+ * fields, so anything that is not a known value is omitted rather than redacted. A model name
+ * must be one of the known vendor families followed only by known variant words, version
+ * numbers and date stamps: no free word can pass, so no text can ride along in one.
  */
-const MODEL =
-  /^(?:claude|gpt|o[1-9]|codex|gemini|opus|sonnet|haiku|fable|grok|llama|mistral|deepseek|qwen)(?:[-.][a-z0-9]{1,10}){0,8}(?:\[1m\])?$/;
+const MODEL_NAMES = [
+  /^(?:opus|sonnet|haiku|fable|default|codex|codex-mini(?:-latest)?)(?:\[1m\])?$/,
+  /^claude-(?:opus|sonnet|haiku|fable)(?:-\d{1,2}){1,2}(?:-\d{8})?(?:\[1m\])?$/,
+  /^claude-\d(?:-\d)?-(?:opus|sonnet|haiku)(?:-\d{8}|-latest)?$/,
+  /^gpt-\d{1,2}(?:\.\d{1,2})?(?:-(?:codex|mini|nano|pro|max|turbo|chat|latest|high|low))*(?:-\d{4}-\d{2}-\d{2})?$/,
+  /^o\d(?:-(?:mini|pro|high|low))*(?:-\d{4}-\d{2}-\d{2})?$/,
+  /^gemini-\d(?:\.\d)?-(?:pro|flash|flash-lite|ultra)(?:-preview|-exp|-latest)?(?:-\d{2}-\d{2})?$/,
+  /^grok-\d(?:\.\d)?(?:-(?:fast|code|mini|heavy|beta|reasoning|non-reasoning|latest))*$/,
+];
 const EFFORT_LEVELS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'auto']);
 const SURFACES = new Set([
   'claude',
@@ -591,7 +600,7 @@ function token(value: unknown, limit: number): string | undefined {
 
 export function modelName(value: unknown): string | undefined {
   const model = token(value, 60);
-  return model && MODEL.test(model) ? model : undefined;
+  return model && MODEL_NAMES.some((pattern) => pattern.test(model)) ? model : undefined;
 }
 
 export function effortLevel(value: unknown): string | undefined {

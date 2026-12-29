@@ -149,6 +149,78 @@ function protectRefs(row: Effort): Effort {
   return effort;
 }
 
+const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+
+/** Number `keys` from 1 in digest order, so a label's number says nothing about the text. */
+function ordinals(keys: Iterable<string>): Map<string, number> {
+  const sorted = [...new Set(keys)].sort(
+    (a, b) => digest(a).localeCompare(digest(b)) || a.localeCompare(b),
+  );
+  return new Map(sorted.map((key, i) => [key, i + 1]));
+}
+
+/**
+ * The shared (LAN / HTTPS) audience receives no free-form source text at all. GitHub issue and
+ * PR titles, local and remote ref names and ledger-derived effort and run titles are replaced by
+ * generated labels (`owner/repo #123`, `branch 2`, `worktree 1`, `Hatsu run 1`), and links that
+ * carry a ref name are dropped. A ref keeps one label everywhere it appears in a response, so
+ * branch, worktree, PR and assignment rows still fold together; numbers are per repository and
+ * assigned in digest order. The private loopback response keeps the full text.
+ */
+export function shareEfforts(rows: Effort[]): Effort[] {
+  const refKey = (repository: string, ref: string) => `${repository.toLowerCase()}:${ref}`;
+  const refRepository = (row: Effort) =>
+    row.type === 'pull-request' ? (row.headRepository ?? row.repository) : row.repository;
+  const refs = new Map<string, string[]>();
+  const counted = new Map<string, string[]>();
+  const add = (map: Map<string, string[]>, group: string, key: string) =>
+    map.set(group, [...(map.get(group) ?? []), key]);
+  for (const row of rows) {
+    if (row.branch)
+      add(refs, refRepository(row).toLowerCase(), refKey(refRepository(row), row.branch));
+    for (const assignment of row.assignments ?? [])
+      if (assignment.branch)
+        add(refs, row.repository.toLowerCase(), refKey(row.repository, assignment.branch));
+    if (row.type === 'worktree' || row.type === 'hatsu' || row.type === 'session')
+      add(counted, `${row.repository.toLowerCase()}:${titleKind(row)}`, row.id);
+  }
+  const refNumbers = new Map([...refs.values()].flatMap((keys) => [...ordinals(keys)]));
+  const rowNumbers = new Map([...counted.values()].flatMap((keys) => [...ordinals(keys)]));
+  const refLabel = (repository: string, ref: string) =>
+    `branch ${refNumbers.get(refKey(repository, ref)) ?? 0}`;
+
+  return rows.map((row) => {
+    const effort: Effort = { ...row };
+    const number = rowNumbers.get(row.id) ?? 0;
+    effort.title =
+      row.type === 'issue' || row.type === 'pull-request'
+        ? row.number
+          ? `${row.repository} #${row.number}`
+          : `${row.repository} ${row.type === 'issue' ? 'issue' : 'pull request'}`
+        : row.type === 'branch'
+          ? row.branch
+            ? refLabel(refRepository(row), row.branch)
+            : 'branch'
+          : `${titleKind(row)} ${number}`;
+    if (row.branch) effort.branch = refLabel(refRepository(row), row.branch);
+    if (row.assignments)
+      effort.assignments = row.assignments.map((assignment) =>
+        assignment.branch
+          ? { ...assignment, branch: refLabel(row.repository, assignment.branch) }
+          : assignment,
+      );
+    // Branch links name the ref in their path; only issue and PR links remain.
+    effort.links = row.links.filter((link) => !/\/tree\//.test(link.url));
+    return effort;
+  });
+}
+
+function titleKind(row: Effort): string {
+  if (row.type === 'worktree') return row.branch ? 'worktree' : 'detached worktree';
+  if (row.type === 'session') return 'session';
+  return /^hatsu:[^:]+:run:/.test(row.id) ? 'Hatsu run' : 'Hatsu effort';
+}
+
 function deduplicate<T extends Effort>(rows: T[]) {
   const unique = new Map<string, T>();
   for (const row of rows) {
@@ -320,7 +392,7 @@ export function combineEfforts(
       },
     ];
   });
-  return deduplicate([...github, ...byBranch])
+  const rows = deduplicate([...github, ...byBranch])
     .filter((row) => !cutoff || !row.closedAt || row.closedAt >= cutoff)
     .map((row) => {
       const threshold = now.getTime() - staleHours(row, config) * 60 * MINUTE;
@@ -332,7 +404,8 @@ export function combineEfforts(
             ? Date.parse(row.sourceUpdatedAt) <= threshold
             : undefined,
       };
-    })
+    });
+  return (privileged ? rows : shareEfforts(rows))
     .map(protectRefs)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
 }

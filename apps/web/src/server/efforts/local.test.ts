@@ -9,6 +9,7 @@ import {
   parseBranches,
   parseWorktrees,
   phaseEffort,
+  phaseName,
   validCheckout,
 } from './local';
 import type { EffortCommand } from './runtime';
@@ -242,5 +243,14 @@ describe('local Hatsu evidence', () => {
     } finally {
       await rm(home, { recursive: true, force: true });
     }
+  });
+});
+
+describe('phase allowlist', () => {
+  it('keeps known Hatsu phases and colon pairs of them; anything else is generic', () => {
+    for (const phase of ['ren', 'hanten', 'mukai:review', 'en'])
+      expect(phaseName(phase)).toBe(phase);
+    for (const phase of ['nightjar', 'ren:nightjar', 'ren:mukai:en', 'REN', '', 42])
+      expect(phaseName(phase)).toBe('Recorded phase');
   });
 });

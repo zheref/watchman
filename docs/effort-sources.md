@@ -7,7 +7,13 @@ on authenticated loopback connections.
 Session rows carry structured metadata only (harness, model, effort level, status, branch and
 timestamps); transcript prose and user-authored session titles or notes never leave the server.
 LAN clients also receive no local commit subjects or Nen ledger prose: Hatsu rows carry a
-structured phase or run summary instead. The server filters the remaining loopback-only text
+structured phase or run summary instead. LAN clients receive no free-form titles or ref names
+either: GitHub issues and PRs are labelled `owner/repo #123`, branches `branch 1`, worktrees
+`worktree 1` and Hatsu rows `Hatsu effort 1` or `Hatsu run 1`. One label per ref is used
+throughout a response, so branch, worktree and PR rows still fold together; branch links,
+which name the ref, are omitted. Model and phase values are kept only when they are known
+names. The full titles and refs appear on authenticated loopback. The server filters the
+remaining loopback-only text
 for common credential formats, command-line secrets, signed-URL parameters and local paths, and
 limits note length. Links come from verified GitHub repository references only.
 

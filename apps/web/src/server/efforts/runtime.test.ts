@@ -374,8 +374,14 @@ describe('structured metadata allowlists', () => {
     'claude-sonnet-4-5-20250929',
     'gpt-5.1-codex-max',
     'o3',
+    'o4-mini',
     'opus',
     'codex',
+    'claude-opus-5-6',
+    'claude-3-5-sonnet-20241022',
+    'gpt-5.1-codex',
+    'gemini-2.5-pro',
+    'grok-4-fast',
   ])('keeps the model %s', (model) => expect(modelName(model)).toBe(model));
 
   it.each([
@@ -385,6 +391,12 @@ describe('structured metadata allowlists', () => {
     `gpt-${['AK', 'IA'].join('')}${'Q'.repeat(16)}`,
     '/Users/someone/model',
     'x'.repeat(61),
+    // Syntax-shaped but free text: only known variant words and numbers may follow a family.
+    'claude-nightjar-acquisition',
+    'gpt-5-project-falcon',
+    'gemini-secretplan',
+    'llama-3',
+    'grok-4-codename',
     42,
   ])('omits the model %j', (model) => expect(modelName(model)).toBeUndefined());
 

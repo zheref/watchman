@@ -7,6 +7,7 @@ import { foldEfforts } from '@/lib/foldEfforts';
 import { githubEfforts, toGithubEffort } from './github';
 import { managedWorktreeContainer } from './managedWorktree';
 import { combineEfforts, createEffortReader, staleHours } from './index';
+import { manifestEffort, phaseEffort } from './local';
 import { readConfig } from './registry';
 import type { EffortCommand } from './runtime';
 
@@ -128,7 +129,7 @@ describe('effort projection', () => {
       updatedAt: old,
       closedAt: old,
     };
-    const rows = combineEfforts([merge], [local, move], config, new Date(at), undefined, false);
+    const rows = combineEfforts([merge], [local, move], config, new Date(at), undefined, true);
     expect(rows.find(({ type }) => type === 'branch')).toMatchObject({
       branch,
       branchPullRequestIds: [],
@@ -137,6 +138,19 @@ describe('effort projection', () => {
     });
     expect(JSON.stringify(rows)).not.toContain(oid);
     expect(JSON.stringify(rows)).not.toContain(move.gitHeadOid);
+
+    // Shared: the same merge, with the ref replaced by one generated label on both rows and
+    // the ref-bearing branch link dropped.
+    const shared = combineEfforts([merge], [local, move], config, new Date(at), undefined, false);
+    expect(shared.find(({ type }) => type === 'branch')).toMatchObject({
+      branch: 'branch 1',
+      title: 'branch 1',
+      branchPullRequestIds: [],
+      links: [],
+      status: 'ongoing',
+    });
+    expect(shared.find(({ type }) => type === 'pull-request')?.branch).toBe('branch 1');
+    expect(JSON.stringify(shared)).not.toContain('feature');
   });
 
   it('folds only managed detached trees with an unambiguous same-repo PR at the exact tip', () => {
@@ -519,5 +533,119 @@ describe('shared-viewer minimisation', () => {
     const loopback = combineEfforts([pull], [], config, new Date(at), undefined, true);
     expect(loopback[0]?.note).toMatch(/^LGTM, deploy key is/);
     expect(JSON.stringify(loopback)).not.toContain('structuredNote');
+  });
+
+  it('replaces every free-form title, ref name and metadata value with generated labels for LAN viewers', () => {
+    // Synthetic private text, assembled at runtime: a plain codename (which redaction leaves
+    // alone, so it must survive on loopback) and a credential-shaped token.
+    const codename = ['night', 'jar', 'acquisition'].join('-');
+    const token = ['gh', 'p_', 'SyntheticTitleSecret', '0123456789'].join('');
+    const ref = `feature/${codename}`;
+    const pull = toGithubEffort(
+      { repo, kind: 'pull-request' },
+      {
+        ...issue,
+        number: 7,
+        title: `Ship ${codename} (${token})`,
+        updatedAt: at,
+        headRefName: ref,
+        headRepository: { nameWithOwner: repo.slug },
+      },
+    )!;
+    const titled = toGithubEffort(
+      { repo, kind: 'issue' },
+      { ...issue, number: 8, title: `Plan ${codename}`, updatedAt: at },
+    )!;
+    const branch = {
+      ...base,
+      id: `branch:${repo.slug}:${ref}`,
+      title: ref,
+      type: 'branch' as const,
+      status: 'ongoing' as const,
+      branch: ref,
+      updatedAt: at,
+      links: [{ label: 'GitHub branch', url: `https://github.com/${repo.slug}/tree/${ref}` }],
+    };
+    const worktree = {
+      ...branch,
+      id: `worktree:${repo.slug}:${'f'.repeat(32)}`,
+      type: 'worktree' as const,
+      path: `/code/${codename}`,
+    };
+    const ledger = phaseEffort(
+      repo,
+      {
+        effort: `${codename}-effort`,
+        state: 'ok',
+        newest: { phase: `${codename}:ren`, startedAt: old },
+      },
+      { phases: [{ model: `claude-${codename}`, note: `notes on ${codename}` }] },
+    )!;
+    const run = manifestEffort(repo, {
+      contract: 'nen.run/v1',
+      id: `run-${codename}`,
+      repo: repo.slug,
+      startedAt: old,
+      claims: [{ issue: `${repo.slug}#8`, branch: ref, at: old }],
+    })!;
+    const sources = [
+      [pull, titled],
+      [branch, worktree, ledger, run],
+    ] as const;
+    const shared = combineEfforts(
+      [...sources[0]],
+      [...sources[1]],
+      config,
+      new Date(at),
+      undefined,
+      false,
+    );
+    const sharedJson = JSON.stringify(shared);
+    expect(sharedJson).not.toContain(codename);
+    expect(sharedJson).not.toContain('SyntheticTitleSecret');
+    expect(sharedJson).not.toContain('/tree/');
+    const byType = (type: Effort['type']) => shared.filter((row) => row.type === type);
+    expect(shared.find(({ id }) => id === pull.id)?.title).toBe('example/watchman #7');
+    expect(shared.find(({ id }) => id === titled.id)?.title).toBe('example/watchman #8');
+    expect(byType('branch')[0]).toMatchObject({ title: 'branch 1', branch: 'branch 1' });
+    expect(byType('worktree')[0]).toMatchObject({ title: 'worktree 1', branch: 'branch 1' });
+    expect(shared.find(({ id }) => id === pull.id)?.branch).toBe('branch 1');
+    const titles = byType('hatsu')
+      .map(({ title }) => title)
+      .sort();
+    expect(titles).toEqual(['Hatsu effort 1', 'Hatsu run 1']);
+    const ledgerRow = byType('hatsu').find(({ title }) => title === 'Hatsu effort 1');
+    expect(ledgerRow).toMatchObject({ note: 'Recorded phase · started' });
+    expect(ledgerRow?.model).toBeUndefined();
+    const runRow = byType('hatsu').find(({ title }) => title === 'Hatsu run 1');
+    expect(runRow?.assignments?.[0]?.branch).toBe('branch 1');
+    // Every string in the shared payload is structural or generated.
+    const strings: string[] = [];
+    JSON.parse(sharedJson, (_key, value: unknown) => {
+      if (typeof value === 'string') strings.push(value);
+      return value;
+    });
+    for (const value of strings) expect(value).not.toMatch(/night|jar|Ship|Plan /);
+
+    // Privileged loopback keeps the full (redacted) text.
+    const loopback = combineEfforts(
+      [...sources[0]],
+      [...sources[1]],
+      config,
+      new Date(at),
+      undefined,
+      true,
+    );
+    const loopbackJson = JSON.stringify(loopback);
+    expect(loopback.find(({ id }) => id === pull.id)?.title).toBe(`Ship ${codename} ([redacted])`);
+    expect(loopback.find(({ id }) => id === titled.id)?.title).toBe(`Plan ${codename}`);
+    expect(loopback.find(({ type }) => type === 'branch')).toMatchObject({
+      title: ref,
+      branch: ref,
+    });
+    expect(loopbackJson).toContain(`${codename}-effort`);
+    expect(loopbackJson).toContain(`run-${codename}`);
+    expect(loopbackJson).toContain(`notes on ${codename}`);
+    expect(loopbackJson).not.toContain('SyntheticTitleSecret');
   });
 });
