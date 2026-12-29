@@ -46,3 +46,10 @@ jobs:
         run: npm run build
         env:
           NEXT_TELEMETRY_DISABLED: '1'
+
+      # The LAN gateway to Efforts data, through the production Next adapter. It runs here, after
+      # the build, so it always proves the fresh production build; `npm test` above skips it.
+      - name: Production gateway proof (Vitest, against the fresh build)
+        run: npm run test:gateway
+        env:
+          NEXT_TELEMETRY_DISABLED: '1'

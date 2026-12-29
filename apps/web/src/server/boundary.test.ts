@@ -36,9 +36,18 @@ describe('server/client boundary', () => {
   });
 
   it('reads the snapshot directory only in server-only modules', async () => {
+    const instrumentation = join(src, 'instrumentation.ts');
     for (const file of await sources(src)) {
       const text = await readFile(file, 'utf8');
       if (!/process\.env|node:fs/.test(text)) continue;
+      if (file === instrumentation) {
+        // Next's server-start hook cannot import `server-only`. It may read only the runtime
+        // name Next requires it to branch on, and must delegate everything else to src/server.
+        expect(text.match(/process\.env\.\w+/g) ?? []).toEqual(['process.env.NEXT_RUNTIME']);
+        expect(text).not.toMatch(/node:|WATCHMAN_/);
+        expect(text).toMatch(/import\('\.\/server\//);
+        continue;
+      }
       expect(file, 'reads the environment or the file system').toMatch(/\/src\/server\//);
       expect(text, file).toMatch(/^import 'server-only';/m);
     }

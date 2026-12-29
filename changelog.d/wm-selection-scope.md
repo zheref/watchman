@@ -1,0 +1,1 @@
+- **Text selection scope**: the custom selection menu, and its Shift+F10 and Select All keys, now appear only on the Efforts tab. Start and the four snapshot drill-downs keep the browser's native selection, context menu and Select All.

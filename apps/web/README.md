@@ -54,3 +54,5 @@ npm test                                     # unit tests, this app's included
 `npm run e2e` uses the installed Google Chrome and downloads nothing (`PW_CHANNEL=chromium` uses
 Playwright's own browser instead); it is a local check, not part of CI. See the
 [root README](../../README.md) for the whole monorepo, deploying, and its public-repo safeguards.
+
+The web scripts use Next.js’s webpack bundler for development and production. This keeps Chakra UI / Emotion server-rendered styles consistent during hydration; the production browser suite checks for hydration errors.

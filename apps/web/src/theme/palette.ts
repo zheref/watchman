@@ -27,6 +27,9 @@ export const ACCENTS = {
 export type Accent = keyof typeof ACCENTS;
 export const ACCENT_NAMES = Object.keys(ACCENTS) as Accent[];
 
+/** The shared hover tint on the live Efforts surface, painted as a white background layer. */
+export const HOVER_OPACITY = 0.07;
+
 /** The dark Modern UI canvas and its text. */
 export const NEUTRALS = {
   canvas: '#141414',

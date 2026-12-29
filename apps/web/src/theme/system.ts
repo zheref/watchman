@@ -1,5 +1,5 @@
 import { createSystem, defaultConfig, defineConfig, defineTextStyles } from '@chakra-ui/react';
-import { ACCENTS, FONT_STACK, MONO_STACK, NEUTRALS, type Accent } from './palette';
+import { ACCENTS, FONT_STACK, HOVER_OPACITY, MONO_STACK, NEUTRALS, type Accent } from './palette';
 import { pivotRecipe } from './recipes/pivot';
 import { tileRecipe } from './recipes/tile';
 
@@ -45,6 +45,17 @@ const textStyles = defineTextStyles({
   'metro.caption': { value: { fontSize: 'sm', letterSpacing: 'wide', lineHeight: 'moderate' } },
 });
 
+const enabled = ':not(:disabled, [aria-disabled=true], [data-disabled])';
+/**
+ * The live Efforts surface carries its own interaction layer: one arrow cursor and a shared hover
+ * tint painted as a background layer. It is scoped to that surface so the snapshot tiles and
+ * drill-downs keep their established look and behaviour.
+ */
+export const EFFORTS_SURFACE = '[data-interaction-surface=efforts]';
+const normalLink = `a[href]:not([data-part=pivot-link], [data-part=title-link])`;
+const enabledAction = `:is(${normalLink}, button, summary, select, textarea, input:not([type=hidden]), [role=button], [role=link])${enabled}`;
+const tint = `rgb(255 255 255 / ${HOVER_OPACITY})`;
+
 const config = defineConfig({
   globalCss: {
     'html, body': { bg: 'bg', color: 'fg', fontFamily: 'body' },
@@ -57,6 +68,14 @@ const config = defineConfig({
         transitionDuration: '0.01ms !important',
         scrollBehavior: 'auto !important',
       },
+    },
+    [`${EFFORTS_SURFACE}, ${EFFORTS_SURFACE} *, ${EFFORTS_SURFACE} *::before, ${EFFORTS_SURFACE} *::after`]:
+      { cursor: 'default !important' },
+    [`${EFFORTS_SURFACE} ${enabledAction}:hover`]: {
+      '@media (hover: hover)': { backgroundImage: `linear-gradient(${tint}, ${tint}) !important` },
+    },
+    [`${EFFORTS_SURFACE} ${normalLink}${enabled}:hover`]: {
+      '@media (hover: hover)': { textDecoration: 'underline' },
     },
   },
   theme: {

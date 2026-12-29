@@ -1,0 +1,1 @@
+- **Almighty hover** — render Efforts control highlights consistently in Safari, give Efforts links a highlight and underline on hover, and brighten only the text of navigation tabs.

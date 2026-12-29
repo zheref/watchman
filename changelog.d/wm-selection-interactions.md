@@ -1,0 +1,1 @@
+- **Almighty interactions**: the Efforts tab uses a consistent arrow cursor and subtle hover feedback on its controls; select text anywhere to access a convenient copy action. The snapshot tiles and drill-downs keep their existing cursor and hover behaviour.

@@ -19,6 +19,10 @@ The home screen is four tiles, each of which opens a drill-down view:
 Every figure carries its source and an as-of time, and missing data is labelled as missing rather
 than filled in.
 
+A separate **Efforts** tab (`/efforts`) shows the live, read-only effort collection across
+project families; the four tiles and their drill-downs stay on the snapshot. See
+[effort sources](docs/effort-sources.md).
+
 ## Roadmap
 
 | Version | What it is                                                                      |
@@ -262,6 +266,11 @@ control anywhere.
   with value × urgency), `/flow` (per project, stale items, the board), `/spend` (per-provider cost
   and quota with meters) and `/metrics` (sixteen metrics per project with trends). The pivot and a
   "Back to start" link lead back.
+- **Efforts (`/efforts`).** A separate pivot entry beside the four views: the live, read-only
+  effort collection with status filters, project families, tile/list/panorama views and older
+  history. It refreshes every minute and shows each source's health. It never feeds the tiles or
+  drill-downs, so an Efforts outage leaves them on the snapshot. Every action is a link out.
+  See the [Efforts behavior spec](docs/Features/Efforts.md).
 - **Layout.** "Customise tiles" shows, hides and reorders the tiles (checkboxes and move buttons,
   all keyboard operable, changes announced), with a reset. The layout is kept in this browser's
   `localStorage` (single user). An inline script in the root layout applies the saved layout as
@@ -317,8 +326,8 @@ those figures. Deploys build from source, without the variable.
 
 Use a stable checkout on a Mac with Node 24, npm 11 and a signed-in GitHub CLI.
 The LAN wrapper protects the entire dashboard, including assets, with HTTP Basic authentication.
-Use only a trusted private network. HTTP does not encrypt credentials or figures.
-Never forward the port, open a tunnel or reuse a password from another service.
+Use HTTPS for access from other devices on your private network. Keep the LAN ports off
+the public internet and use a password unique to Watchman.
 
 1. Run `npm ci` and `npm run lan:install`. The installer builds the web app if needed,
    creates an owner-only `~/.config/watchman/lan.env` without overwriting an existing file,
@@ -334,11 +343,34 @@ Never forward the port, open a tunnel or reuse a password from another service.
    directory, also set `WATCHMAN_SNAPSHOT_DIR` in the env file. Check the source and time
    on each tile. Missing sources can leave partial results. An unreadable directory produces
    no data. Never publish, copy or commit a data-bearing `apps/web/.next/` build.
-4. Once login works, set `WATCHMAN_LAN_HOST` to the Mac's private LAN IPv4 address and
-   run `npm run lan:start` again. The same login still protects 127.0.0.1 on that port. Reserve that address on your network. Use
-   `npm run lan:status` to find the Mac's `.local` name. From a phone and laptop on
-   the same Wi-Fi, visit `http://<LocalHostName>.local:4777/` or use the private IP.
-   Check the password prompt and all four tiles. Repeat after reboot and sign-in.
+4. Reserve the Mac's private LAN IPv4 address on your network. Provision a PEM server
+   certificate with that IP in its subject alternative names and the matching unencrypted
+   PEM key. Keep the key owner-readable only and install the issuing CA on every client
+   that needs to open Watchman, including browsers that open it through AnteikuNET.
+   Set these values in `lan.env`, using your actual address and absolute paths.
+
+   ```dotenv
+   WATCHMAN_LAN_HOST=192.168.1.81
+   WATCHMAN_LAN_PORT=4777
+   WATCHMAN_LAN_TLS_CERT=/absolute/path/to/server.crt
+   WATCHMAN_LAN_TLS_KEY=/absolute/path/to/server.key
+   WATCHMAN_LAN_TLS_PORT=4778
+   ```
+
+5. Run `npm run lan:start` and check `npm run lan:logs` for both listeners.
+   The LAN URL is `https://192.168.1.81:4778/` only. From a client on the same network,
+   open it and check the password prompt and tiles. With TLS on, plaintext HTTP on port
+   4777 is bound to `127.0.0.1` only. Nothing listens for plaintext on the LAN address,
+   so no client can send credentials there in clear. On the Mac, use
+   `http://127.0.0.1:4777/` for private local detail such as session metadata and checkout
+   paths. Repeat the checks after reboot and sign-in.
+
+Either TLS path or the TLS port setting selects HTTPS mode. Invalid TLS configuration
+or a failed bind stops startup. When all three TLS settings are absent, the service
+serves the dashboard over plaintext on `127.0.0.1` only and never binds the LAN address, so
+other devices need HTTPS; plaintext requests from LAN clients are refused before any password
+prompt. Renew the certificate before expiry and restart
+the LaunchAgent to load the replacement.
 
 The LaunchAgent uses RunAtLoad and KeepAlive. It restarts after a crash and at user login
 after reboot. It cannot serve before login or while the Mac sleeps. Use `npm run lan:logs`
@@ -348,9 +380,47 @@ rebuilds and restarts a loaded service. Reinstall from the permanent checkout be
 retiring a worktree. VS Code and Zed expose these tasks. Stop the agent before launching
 the VS Code loopback debugger on the same port.
 
+### Verify LAN HTTPS from Node
+
+From the Watchman checkout, run the probe with the issuing CA certificate bundle in PEM format.
+
+```sh
+npm run lan:verify-https -- --ca /path/to/issuing-ca.pem
+```
+
+The probe reads the configured IPv4 address and TLS port from `~/.config/watchman/lan.env`.
+Use `WATCHMAN_LAN_ENV_FILE` to select a different LAN configuration file. On a
+separate client, its copy only needs the LAN host, port and TLS settings, with
+no password or private key material. The probe connects directly to the HTTPS
+listener, validates the chain and IP subject alternative name against the
+supplied CA, and succeeds when an unauthenticated request to `/` receives
+HTTP 401 with a Basic challenge.
+
+For another Node client that uses Node's default trust store, add the CA for
+that invocation by setting `NODE_EXTRA_CA_CERTS` before Node starts.
+
+```sh
+NODE_EXTRA_CA_CERTS=/path/to/issuing-ca.pem node path/to/client.mjs
+```
+
+If OpenSSL 3 reports `permitted subtree violation` for a leaf with a numeric
+common name and an IP-only subject alternative name, check the issuing CA's DNS
+name constraints. OpenSSL 3 can evaluate the numeric common name against the DNS
+constraints in this case. Reissue the leaf with only an organization (`O`) in
+the subject, omitting the common name (`CN`). Keep the reserved IPv4 address
+as an `IP` subject alternative name allowed by the CA, then restart Watchman
+and rerun the probe.
+
+Watchman blocks the client IP for 60 seconds after five failed Basic logins
+within five minutes and returns HTTP 429 with `Retry-After`. If a browser keeps
+reusing stale credentials, close its private windows, wait for the block to
+expire, then open a fresh private window. Use the current
+`WATCHMAN_LAN_USER` and `WATCHMAN_LAN_PASSWORD` from the owner-only
+`~/.config/watchman/lan.env` on the server.
+
 ## The MCP server
 
-`packages/mcp` lets agents read the dashboard's four views through the
+`packages/mcp` lets agents read the four saved snapshot sections through the
 [Model Context Protocol](https://modelcontextprotocol.io), built on the official TypeScript SDK
 (v2: `@modelcontextprotocol/server`). It has exactly four tools, `get_attention`, `get_flow`,
 `get_spend` and `get_metrics`, all annotated read-only, and no resources, prompts or write tools; a
@@ -359,10 +429,12 @@ time bound (`since` as ISO 8601 and/or `window` such as `7d`), validated, and an
 whose top level carries `source` and `as_of`. A section nobody reported is an explicit `no_data`
 record with its reason, and a typed-in figure carries `"manual": true`.
 
-It reads what the web app reads, through the same `packages/core` reader: the newest usable
-`snapshot-<ISO>.json` in `WATCHMAN_SNAPSHOT_DIR`, or, with the variable unset, the committed
-synthetic fixture, and then every response says `"synthetic": true`. It makes no network call and
-holds no token. It speaks stdio only: there is no HTTP transport, and the entry refuses to start on
+The MCP server uses the `packages/core` snapshot reader, which also supplies recorded measurements
+to the web app. It reads the newest usable `snapshot-<ISO>.json` in `WATCHMAN_SNAPSHOT_DIR`
+and falls back to `snapshot.json` when no timestamped candidate is usable. With the variable unset,
+it reads the committed synthetic fixture and every response says `"synthetic": true`.
+The MCP server makes no
+network call and holds no token. It speaks stdio only: there is no HTTP transport, and the entry refuses to start on
 any other `WATCHMAN_MCP_TRANSPORT`.
 
 ```bash

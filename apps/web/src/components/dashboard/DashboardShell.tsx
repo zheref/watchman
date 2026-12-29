@@ -4,10 +4,11 @@ import { PageShell, PivotHeader } from '@/components/metro';
 import type { DashboardData } from '@/lib/dashboard-data';
 import { Badge, Notice, StatusBar } from './parts';
 
-export type DashboardView = 'start' | 'attention' | 'flow' | 'spend' | 'metrics';
+export type DashboardView = 'start' | 'efforts' | 'attention' | 'flow' | 'spend' | 'metrics';
 
 export const VIEWS: { view: DashboardView; label: string; href: string }[] = [
   { view: 'start', label: 'start', href: '/' },
+  { view: 'efforts', label: 'efforts', href: '/efforts' },
   { view: 'attention', label: 'attention', href: '/attention' },
   { view: 'flow', label: 'flow', href: '/flow' },
   { view: 'spend', label: 'spend', href: '/spend' },
@@ -24,6 +25,46 @@ export const STALE_SNAPSHOT_MS = DAY_MS;
  * configured snapshot could not be shown or is old. Read-only: there is nothing to act on here
  * but links.
  */
+function DashboardPivot({
+  view,
+  title,
+  layout,
+}: {
+  view: DashboardView;
+  title: string;
+  layout?: 'wrap' | 'strip';
+}) {
+  return (
+    <PivotHeader
+      eyebrow="Almighty"
+      title={title}
+      layout={layout}
+      navLabel="Dashboard views"
+      items={VIEWS.map((v) => ({
+        label: v.label,
+        href: v.href,
+        current: v.view === view,
+      }))}
+    />
+  );
+}
+
+/**
+ * The frame for the live Efforts tab: the same pivot links as the snapshot views, laid out as a
+ * native scroll strip instead of the wrapping list, and without the snapshot stamp, because the
+ * board carries its own collection status. Read-only, like every view.
+ */
+export function EffortsShell({ children }: { children: ReactNode }) {
+  return (
+    <PageShell
+      header={<DashboardPivot view="efforts" title="efforts" layout="strip" />}
+      footer={<>Read-only. Effort data is collected live; nothing here writes or launches work.</>}
+    >
+      <div data-interaction-surface="efforts">{children}</div>
+    </PageShell>
+  );
+}
+
 export function DashboardShell({
   view,
   title,
@@ -39,18 +80,7 @@ export function DashboardShell({
   const age = toMillis(data.read_at) - toMillis(snapshot.generated_at);
   return (
     <PageShell
-      header={
-        <PivotHeader
-          eyebrow="Almighty"
-          title={title}
-          navLabel="Dashboard views"
-          items={VIEWS.map((v) => ({
-            label: v.label,
-            href: v.href,
-            current: v.view === view,
-          }))}
-        />
-      }
+      header={<DashboardPivot view={view} title={title} />}
       footer={
         <>
           Read-only. Every figure carries its source and the time it was true; “no data” means the

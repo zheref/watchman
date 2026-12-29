@@ -1,0 +1,6 @@
+# Gitleaks fingerprints for reviewed false positives. History is append-only, so a synthetic
+# fixture that already landed is acknowledged here instead of being rewritten.
+#
+# 15dd9a0 — runtime.test.ts redaction fixture (`curl --auth-token <fake>`): a synthetic value the
+# test proves is redacted, not a credential. The fixture now builds the flag at runtime.
+15dd9a020c405c7afc6c5a894d046d8bb88cacc4:apps/web/src/server/efforts/runtime.test.ts:generic-api-key:62

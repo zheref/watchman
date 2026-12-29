@@ -19,6 +19,7 @@
     "format": "prettier --write .",
     "typecheck": "tsc -p tsconfig.json && tsc -p artifacts/tsconfig.json && tsc -p artifacts/tsconfig.test.json && tsc -p scripts/lan/tsconfig.json && npm run typecheck --workspaces --if-present",
     "test": "vitest run",
+    "test:gateway": "WATCHMAN_GATEWAY_PROOF=1 vitest run --project @watchman/web --coverage.enabled=false --reporter=default src/server/efforts/gateway.test.ts",
     "build": "npm run build --workspaces --if-present",
     "dev:web": "npm run dev --workspace @watchman/web",
     "start:mobile": "npm run start --workspace @watchman/mobile",
@@ -29,6 +30,7 @@
     "lan:stop": "node scripts/lan/cli.ts stop",
     "lan:status": "node scripts/lan/cli.ts status",
     "lan:logs": "node scripts/lan/cli.ts logs",
+    "lan:verify-https": "node scripts/lan/verify-https.ts",
     "lan:update": "node scripts/lan/cli.ts update",
     "lan:uninstall": "node scripts/lan/cli.ts uninstall"
   },
