@@ -437,7 +437,9 @@ export async function localHatsu(
   const results = await inBatches(available, 5, async (repo): Promise<LocalReader> => {
     try {
       const [body, common] = await Promise.all([
-        run('nen', ['phase', 'list', '--repo', repo.path, '--json'], repo.path),
+        // No cwd: nen runs from the collector's private directory and names the checkout only
+        // through `--repo`, so a checkout's own Bun config can never load into it.
+        run('nen', ['phase', 'list', '--repo', repo.path, '--json']),
         run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], repo.path),
       ]);
       const gitDir = await realpath(common.trim());

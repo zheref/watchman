@@ -48,6 +48,11 @@ export interface Effort {
   closingIssues?: string[];
   /** An observed branch or registered worktree tip matched these PR head commits. */
   branchPullRequestIds?: string[];
+  /**
+   * The existing same-repository issue the branch name numbers. Set only on the shared feed,
+   * where the branch arrives as a generated label the browser can no longer read a number from.
+   */
+  branchIssueId?: string;
   defaultBranch?: boolean;
   /** Explicit issue, branch, and PR evidence from a Hatsu ledger. */
   assignments?: EffortAssignment[];

@@ -2,6 +2,7 @@ import 'server-only';
 
 import { createHash } from 'node:crypto';
 import type { Effort, EffortSnapshot, EffortSourceHealth } from '@/lib/efforts';
+import { numberedIssue } from '@/lib/foldEfforts';
 import {
   githubBranches,
   githubCollection,
@@ -188,6 +189,12 @@ export function shareEfforts(rows: Effort[]): Effort[] {
   const rowNumbers = new Map([...counted.values()].flatMap((keys) => [...ordinals(keys)]));
   const refLabel = (repository: string, ref: string) =>
     `branch ${refNumbers.get(refKey(repository, ref)) ?? 0}`;
+  const issues = new Set(rows.flatMap((row) => (row.type === 'issue' ? [row.id] : [])));
+  /** A ledger issue reference survives only as a numeric issue of the row's own repository. */
+  const ownIssue = (row: Effort, id: string | undefined) => {
+    const prefix = `issue:${row.repository.toLowerCase()}:`;
+    return id?.startsWith(prefix) && /^[1-9]\d*$/.test(id.slice(prefix.length)) ? id : undefined;
+  };
 
   return rows.map((row) => {
     const effort: Effort = { ...row };
@@ -202,13 +209,19 @@ export function shareEfforts(rows: Effort[]): Effort[] {
             ? refLabel(refRepository(row), row.branch)
             : 'branch'
           : `${titleKind(row)} ${number}`;
-    if (row.branch) effort.branch = refLabel(refRepository(row), row.branch);
+    if (row.branch) {
+      // Resolve the branch-name issue number before the ref becomes a label the browser's
+      // folding can no longer read it from; only an issue present in this feed is carried.
+      const issue = numberedIssue(row.repository, row.branch);
+      if (issue && issues.has(issue)) effort.branchIssueId = issue;
+      effort.branch = refLabel(refRepository(row), row.branch);
+    }
     if (row.assignments)
-      effort.assignments = row.assignments.map((assignment) =>
-        assignment.branch
-          ? { ...assignment, branch: refLabel(row.repository, assignment.branch) }
-          : assignment,
-      );
+      effort.assignments = row.assignments.map((assignment) => ({
+        ...assignment,
+        issueId: ownIssue(row, assignment.issueId),
+        branch: assignment.branch ? refLabel(row.repository, assignment.branch) : undefined,
+      }));
     // Branch links name the ref in their path; only issue and PR links remain.
     effort.links = row.links.filter((link) => !/\/tree\//.test(link.url));
     return effort;

@@ -302,6 +302,54 @@ describe('git binding for children that run git by name', () => {
     expect(effortGitBinding({ git: null })).toBeNull();
   });
 
+  it('accepts only a wrapper of mode 0500, so a child can always execute it', () => {
+    const git = realpathSync(customGit());
+    const dir = bindGitForChildren(git, scratch())!;
+    const wrapper = join(dir, 'git');
+    expect(lstatSync(wrapper).mode & 0o7777).toBe(0o500);
+    expect(verifyGitBinding(dir, git)).toBe(true);
+    // Without an execute bit a child's `git` lookup would fall through to /usr/bin/git.
+    for (const mode of [0o400, 0o600, 0o700, 0o550, 0o505, 0o555]) {
+      chmodSync(wrapper, mode);
+      expect(verifyGitBinding(dir, git)).toBe(false);
+    }
+    chmodSync(wrapper, 0o500);
+    expect(verifyGitBinding(dir, git)).toBe(true);
+  });
+
+  it('shares one binding across separately loaded copies of the module and never remakes it', async () => {
+    vi.stubEnv('WATCHMAN_GIT_BIN', customGit());
+    vi.stubEnv('WATCHMAN_NEN_BIN', customGit());
+    resetEffortTools();
+    // Two independent module instances, as Next's instrumentation and route bundles have.
+    vi.resetModules();
+    const instrumentation = await import('./runtime');
+    vi.resetModules();
+    const route = await import('./runtime');
+    expect(route).not.toBe(instrumentation);
+    expect(route.effortGitBinding).not.toBe(instrumentation.effortGitBinding);
+
+    const dir = instrumentation.effortGitBinding(instrumentation.resolveEffortTools())!;
+    expect(dir).toBeTruthy();
+    expect(route.resolveEffortTools()).toBe(instrumentation.resolveEffortTools());
+    expect(route.effortGitBinding()).toBe(dir);
+    const work = instrumentation.effortWorkDirectory()!;
+    expect(work).toBeTruthy();
+    expect(route.effortWorkDirectory()).toBe(work);
+
+    // Damaged: both copies fail closed, and neither removes or remakes the binding.
+    chmodSync(join(dir, 'git'), 0o400);
+    expect(instrumentation.effortGitBinding()).toBeNull();
+    expect(route.effortGitBinding()).toBeNull();
+    expect(existsSync(join(dir, 'git'))).toBe(true);
+    const read = route.command('nen', ['phase', 'list', '--repo', '/x', '--json']);
+    await expect(read).rejects.toThrow(/git could not be bound/);
+    // Restoring the original file brings back the very same directory: nothing was rebuilt.
+    chmodSync(join(dir, 'git'), 0o500);
+    expect(route.effortGitBinding()).toBe(dir);
+    expect(instrumentation.effortGitBinding()).toBe(dir);
+  });
+
   it('declines nen collection when git cannot be bound', async () => {
     vi.stubEnv('WATCHMAN_GIT_BIN', join(scratch(), 'missing-git'));
     vi.stubEnv('WATCHMAN_NEN_BIN', customGit());
@@ -387,6 +435,8 @@ describe('structured metadata allowlists', () => {
     'gpt-5.1-codex',
     'gemini-2.5-pro',
     'grok-4-fast',
+    'opus[1m]',
+    'claude-sonnet-4-5[1m]',
   ])('keeps the model %s', (model) => expect(modelName(model)).toBe(model));
 
   it.each([
@@ -402,6 +452,16 @@ describe('structured metadata allowlists', () => {
     'gemini-secretplan',
     'llama-3',
     'grok-4-codename',
+    // Pattern-shaped but invented: versions and date stamps are no longer free components.
+    'claude-opus-9-9',
+    'claude-opus-4-5-20991231',
+    'claude-sonnet-4-5-12345678',
+    'gpt-5.1-codex-2099-01-01',
+    'gpt-77',
+    'o9-mini',
+    'gemini-9.9-pro',
+    'grok-9-fast',
+    'gpt-5[1m]',
     42,
   ])('omits the model %j', (model) => expect(modelName(model)).toBeUndefined());
 

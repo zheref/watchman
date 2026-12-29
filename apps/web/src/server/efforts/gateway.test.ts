@@ -11,7 +11,7 @@ import { checkServerIdentity } from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { EffortResponse } from '@/lib/efforts';
-import { resolveTool } from './runtime';
+import { resetEffortTools, resolveTool } from './runtime';
 
 /**
  * The production auth-to-data boundary, end to end and with no substituted layer: the real LAN
@@ -54,6 +54,8 @@ function newestSource(): { path: string; mtime: number } {
     join(webDir, 'next.config.ts'),
     join(webDir, 'package.json'),
     join(repoRoot, 'package-lock.json'),
+    // The access policy the build compiles in from outside apps/web.
+    join(repoRoot, 'scripts', 'lan', 'effort-access.ts'),
     ...readdirSync(join(repoRoot, 'packages')).map((name) =>
       join(repoRoot, 'packages', name, 'src'),
     ),
@@ -92,6 +94,7 @@ const ENV_KEYS = [
   'WATCHMAN_GIT_BIN',
   'WATCHMAN_GH_BIN',
   'WATCHMAN_NEN_BIN',
+  'GH_TOKEN',
   'WATCHMAN_SNAPSHOT_DIR',
   'NEXT_TELEMETRY_DISABLED',
 ] as const;
@@ -258,11 +261,15 @@ beforeAll(async () => {
     WATCHMAN_GIT_BIN: git,
     WATCHMAN_GH_BIN: gh,
     WATCHMAN_NEN_BIN: nen,
+    // gh reads only with an environment token; the fixture gh ignores its value.
+    GH_TOKEN: ['fixture', 'token'].join('-'),
     WATCHMAN_SNAPSHOT_DIR: '',
     NEXT_TELEMETRY_DISABLED: '1',
   });
-  // A reader created by an earlier file in this worker must not answer for this fixture.
+  // A reader or tool state created by an earlier file in this worker must not answer for this
+  // fixture; the compiled routes share both process-wide slots with this module.
   delete (globalThis as Record<symbol, unknown>)[Symbol.for('watchman.effort-reader')];
+  resetEffortTools();
 }, 60_000);
 
 afterAll(async () => {
@@ -273,6 +280,7 @@ afterAll(async () => {
     else process.env[name] = value;
   }
   delete (globalThis as Record<symbol, unknown>)[Symbol.for('watchman.effort-reader')];
+  resetEffortTools();
   if (fixture) await rm(fixture, { recursive: true, force: true });
 });
 

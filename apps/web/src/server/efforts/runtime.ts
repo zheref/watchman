@@ -5,7 +5,9 @@ import {
   accessSync,
   closeSync,
   constants,
+  chmodSync,
   lstatSync,
+  mkdirSync,
   mkdtempSync,
   openSync,
   readFileSync,
@@ -143,21 +145,75 @@ export function resolveTool(
 
 export type EffortTools = Readonly<Partial<Record<EffortTool, string | null>>>;
 
-let resolvedTools: Partial<Record<EffortTool, string | null>> = {};
-let boundGit: { git: string; dir: string | null } | undefined;
+/**
+ * The collector's process-wide tool state. Next bundles instrumentation and each API route
+ * separately, so module-level variables would exist once per bundle; the state lives instead
+ * in one `globalThis` slot under a registered symbol, which every copy of this module shares.
+ * Each value is computed once and never deleted or rebuilt: a binding that later fails its
+ * check makes its tool unavailable (fail closed) rather than being recreated.
+ */
+interface EffortToolState {
+  tools: Partial<Record<EffortTool, string | null>>;
+  /** The git binding, keyed by the git it was made for; `dir` null when it could not be made. */
+  git?: { git: string; dir: string | null };
+  /** A private 0700 directory: nen's working directory, and the parent of gh's config dir. */
+  work?: string | null;
+}
+
+const STATE = Symbol.for('watchman.effort-tools');
+
+function toolState(): EffortToolState {
+  const scope = globalThis as typeof globalThis & { [STATE]?: EffortToolState };
+  return (scope[STATE] ??= { tools: {} });
+}
 
 /** Resolve (once) every collector tool; called at server start, before any request is handled. */
 export function resolveEffortTools(): EffortTools {
+  const { tools } = toolState();
   for (const tool of ['git', 'gh', 'nen'] as const)
-    if (!(tool in resolvedTools)) resolvedTools[tool] = resolveTool(tool) ?? null;
-  return resolvedTools;
+    if (!(tool in tools)) tools[tool] = resolveTool(tool) ?? null;
+  return tools;
 }
 
-/** Test seam: forget the memoised resolution and remove any git binding it created. */
+/** Test seam only: forget the process-wide state and remove the directories it created. */
 export function resetEffortTools(): void {
-  resolvedTools = {};
-  if (boundGit?.dir) rmSync(boundGit.dir, { recursive: true, force: true });
-  boundGit = undefined;
+  const scope = globalThis as typeof globalThis & { [STATE]?: EffortToolState };
+  const state = scope[STATE];
+  for (const dir of [state?.git?.dir, state?.work])
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  delete scope[STATE];
+}
+
+/** True when `dir` is a real directory owned by this process and closed to everyone else. */
+function privateDirectory(dir: string): boolean {
+  try {
+    const uid = process.getuid?.();
+    const info = lstatSync(dir);
+    const owned = uid === undefined || info.uid === uid;
+    return info.isDirectory() && owned && (info.mode & 0o077) === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The (once per process) trusted working directory for collector children: a private 0700
+ * directory this process created, so no checkout's configuration (for nen's Bun runtime, a
+ * `bunfig.toml` preload) can be picked up from it. Null when it is missing or no longer private.
+ */
+export function effortWorkDirectory(root: string = tmpdir()): string | null {
+  const state = toolState();
+  if (state.work === undefined) {
+    try {
+      const dir = realpathSync(mkdtempSync(join(root, 'watchman-efforts-')));
+      mkdirSync(join(dir, 'gh'), { mode: 0o700 });
+      state.work = dir;
+    } catch {
+      state.work = null;
+    }
+  }
+  const dir = state.work;
+  return dir && privateDirectory(dir) && privateDirectory(join(dir, 'gh')) ? dir : null;
 }
 
 function quoteForShell(value: string): string {
@@ -188,6 +244,8 @@ export function bindGitForChildren(git: string, root: string = tmpdir()): string
     dir = realpathSync(mkdtempSync(join(root, 'watchman-git-')));
     const path = join(dir, 'git');
     writeFileSync(path, gitWrapper(git), { flag: 'wx', mode: 0o500 });
+    // The umask may have cleared bits from the creation mode; the verifier demands exactly 0500.
+    chmodSync(path, 0o500);
     if (verifyGitBinding(dir, git)) return dir;
   } catch {
     // Fall through: the binding is refused and nothing is left behind.
@@ -196,18 +254,20 @@ export function bindGitForChildren(git: string, root: string = tmpdir()): string
   return undefined;
 }
 
-/** True when `dir` is still exactly the private binding made for `git`. */
+/**
+ * True when `dir` is still exactly the private binding made for `git`. The wrapper must be
+ * mode 0500 — owner read and execute, nothing else: a wrapper a child cannot execute would make
+ * its `git` lookup fall through to the next PATH entry, which may be `/usr/bin/git`.
+ */
 export function verifyGitBinding(dir: string, git: string): boolean {
   try {
     const uid = process.getuid?.();
-    const folder = lstatSync(dir);
     const file = lstatSync(join(dir, 'git'));
     return (
-      folder.isDirectory() &&
+      privateDirectory(dir) &&
       file.isFile() &&
-      (uid === undefined || (folder.uid === uid && file.uid === uid)) &&
-      (folder.mode & 0o077) === 0 &&
-      (file.mode & 0o222) === 0 &&
+      (uid === undefined || file.uid === uid) &&
+      (file.mode & 0o7777) === 0o500 &&
       readFileSync(join(dir, 'git'), 'utf8') === gitWrapper(git)
     );
   } catch {
@@ -215,17 +275,17 @@ export function verifyGitBinding(dir: string, git: string): boolean {
   }
 }
 
-/** The (memoised) git binding directory for the resolved git, or null when none is possible. */
+/**
+ * The process-wide git binding directory for the resolved git, made at most once and never
+ * removed or remade; null when it could not be made or no longer verifies (fail closed).
+ */
 export function effortGitBinding(tools: EffortTools = resolveEffortTools()): string | null {
   const git = tools.git;
   if (!git) return null;
-  if (boundGit?.git !== git || (boundGit.dir && !verifyGitBinding(boundGit.dir, git))) {
-    if (boundGit?.dir) rmSync(boundGit.dir, { recursive: true, force: true });
-    const dir = bindGitForChildren(git) ?? null;
-    boundGit = { git, dir };
-    if (dir) process.once('exit', () => rmSync(dir, { recursive: true, force: true }));
-  }
-  return boundGit.dir;
+  const state = toolState();
+  state.git ??= { git, dir: bindGitForChildren(git) ?? null };
+  const { git: bound, dir } = state.git;
+  return bound === git && dir && verifyGitBinding(dir, git) ? dir : null;
 }
 
 /**
@@ -259,6 +319,7 @@ export function childEnvironment(
   tools: EffortTools,
   env: ToolEnv = process.env,
   gitBinding: string | null = null,
+  workDir: string | null = null,
 ): Record<string, string | undefined> {
   const git = tools.git;
   const bound = tool !== 'git' && gitBinding ? [gitBinding] : [];
@@ -273,9 +334,15 @@ export function childEnvironment(
     LC_ALL: env.LC_ALL,
     XDG_CONFIG_HOME: env.XDG_CONFIG_HOME,
     XDG_STATE_HOME: env.XDG_STATE_HOME,
+    // gh authenticates only with a token from the environment, against an empty private config
+    // directory: it never sees the stored login, so a read can neither refresh nor persist it.
     ...(tool === 'gh'
       ? {
-          GH_CONFIG_DIR: env.GH_CONFIG_DIR,
+          // With an environment token, gh gets an empty private config directory, so it never
+          // sees the stored login. Without one it keeps the stored login, as before: the LAN
+          // service has no token, and dropping GitHub data would be a regression.
+          GH_CONFIG_DIR:
+            workDir && (env.GH_TOKEN || env.GITHUB_TOKEN) ? join(workDir, 'gh') : env.GH_CONFIG_DIR,
           GH_TOKEN: env.GH_TOKEN,
           GITHUB_TOKEN: env.GITHUB_TOKEN,
         }
@@ -342,6 +409,12 @@ const GIT_READ_ONLY_CONFIG = [
   'fetch.recurseSubmodules=false',
   '-c',
   'protocol.allow=never',
+  // Before GIT_NO_LAZY_FETCH (Git 2.45) a transport's own setting outranks protocol.allow, so a
+  // partial clone could still lazily fetch a missing object; every transport is pinned off too.
+  ...['file', 'git', 'ssh', 'http', 'https', 'ext', 'ftp', 'ftps'].flatMap((transport) => [
+    '-c',
+    `protocol.${transport}.allow=never`,
+  ]),
   // Trace2 targets from system or global config are switched off here as well as in the env.
   '-c',
   'trace2.normalTarget=0',
@@ -427,10 +500,15 @@ export const command: EffortCommand = async (tool, args, cwd) => {
     // nen runs git by name; without a verified binding that lookup could reach the xcrun shim.
     if (tool === 'nen' && !binding)
       throw new Error('nen is unavailable: git could not be bound to a verified binary');
-    const env = childEnvironment(tool, tools, process.env, binding);
+    const work = tool === 'git' ? null : effortWorkDirectory();
+    if (tool !== 'git' && !work)
+      throw new Error(`${tool} is unavailable: no private working directory could be made`);
+    const env = childEnvironment(tool, tools, process.env, binding, work);
     const argv = tool === 'git' ? [...GIT_READ_ONLY_CONFIG, ...args] : args;
     const { stdout } = await exec(binary, argv, {
-      cwd,
+      // nen and gh never start in a checkout: a Bun build loads its working directory's config
+      // (a preload could run code). nen receives the checkout only as its absolute `--repo`.
+      cwd: tool === 'git' ? cwd : work!,
       env: env as NodeJS.ProcessEnv,
       timeout: 18_000,
       maxBuffer: 16 * 1024 * 1024,
@@ -565,18 +643,89 @@ export function redactedText(value: unknown, limit = 400): string | undefined {
 /**
  * Structured metadata allowlists. Model, effort and surface come from free-form log and ledger
  * fields, so anything that is not a known value is omitted rather than redacted. A model name
- * must be one of the known vendor families followed only by known variant words, version
- * numbers and date stamps: no free word can pass, so no text can ride along in one.
+ * must be one of these exact names (Claude names may carry the `[1m]` context suffix): no
+ * pattern accepts invented version or date components, so no text can ride along in one.
  */
-const MODEL_NAMES = [
-  /^(?:opus|sonnet|haiku|fable|default|codex|codex-mini(?:-latest)?)(?:\[1m\])?$/,
-  /^claude-(?:opus|sonnet|haiku|fable)(?:-\d{1,2}){1,2}(?:-\d{8})?(?:\[1m\])?$/,
-  /^claude-\d(?:-\d)?-(?:opus|sonnet|haiku)(?:-\d{8}|-latest)?$/,
-  /^gpt-\d{1,2}(?:\.\d{1,2})?(?:-(?:codex|mini|nano|pro|max|turbo|chat|latest|high|low))*(?:-\d{4}-\d{2}-\d{2})?$/,
-  /^o\d(?:-(?:mini|pro|high|low))*(?:-\d{4}-\d{2}-\d{2})?$/,
-  /^gemini-\d(?:\.\d)?-(?:pro|flash|flash-lite|ultra)(?:-preview|-exp|-latest)?(?:-\d{2}-\d{2})?$/,
-  /^grok-\d(?:\.\d)?(?:-(?:fast|code|mini|heavy|beta|reasoning|non-reasoning|latest))*$/,
-];
+const MODEL_NAMES = new Set([
+  // Claude aliases and model IDs.
+  'opus',
+  'sonnet',
+  'haiku',
+  'fable',
+  'default',
+  'claude-fable-5-2',
+  'claude-opus-5-6',
+  'claude-opus-5-5',
+  'claude-sonnet-5-6',
+  'claude-haiku-5-5',
+  'claude-opus-4-6',
+  'claude-opus-4-5',
+  'claude-opus-4-5-20251101',
+  'claude-opus-4-1',
+  'claude-opus-4-1-20250805',
+  'claude-opus-4-0',
+  'claude-opus-4-20250514',
+  'claude-sonnet-4-6',
+  'claude-sonnet-4-5',
+  'claude-sonnet-4-5-20250929',
+  'claude-sonnet-4-0',
+  'claude-sonnet-4-20250514',
+  'claude-haiku-4-5',
+  'claude-haiku-4-5-20251001',
+  'claude-3-7-sonnet-20250219',
+  'claude-3-7-sonnet-latest',
+  'claude-3-5-sonnet-20241022',
+  'claude-3-5-sonnet-latest',
+  'claude-3-5-haiku-20241022',
+  'claude-3-5-haiku-latest',
+  'claude-3-opus-20240229',
+  // OpenAI / Codex.
+  'codex',
+  'codex-mini',
+  'codex-mini-latest',
+  'gpt-5',
+  'gpt-5-mini',
+  'gpt-5-nano',
+  'gpt-5-pro',
+  'gpt-5-codex',
+  'gpt-5-codex-mini',
+  'gpt-5.1',
+  'gpt-5.1-codex',
+  'gpt-5.1-codex-mini',
+  'gpt-5.1-codex-max',
+  'gpt-5.2',
+  'gpt-5.2-codex',
+  'gpt-5.2-pro',
+  'gpt-4.1',
+  'gpt-4.1-mini',
+  'gpt-4.1-nano',
+  'gpt-4o',
+  'gpt-4o-mini',
+  'o1',
+  'o1-pro',
+  'o3',
+  'o3-mini',
+  'o3-pro',
+  'o4-mini',
+  // Google.
+  'gemini-2.5-pro',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-3-pro',
+  'gemini-3-pro-preview',
+  'gemini-3-flash',
+  'gemini-3-flash-preview',
+  // xAI.
+  'grok-3',
+  'grok-3-mini',
+  'grok-4',
+  'grok-4-fast',
+  'grok-4-fast-reasoning',
+  'grok-4-fast-non-reasoning',
+  'grok-4.1-fast',
+  'grok-code-fast-1',
+]);
+const CONTEXT_SUFFIX = '[1m]';
 const EFFORT_LEVELS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'auto']);
 const SURFACES = new Set([
   'claude',
@@ -600,7 +749,11 @@ function token(value: unknown, limit: number): string | undefined {
 
 export function modelName(value: unknown): string | undefined {
   const model = token(value, 60);
-  return model && MODEL_NAMES.some((pattern) => pattern.test(model)) ? model : undefined;
+  if (!model) return undefined;
+  if (MODEL_NAMES.has(model)) return model;
+  const base = model.endsWith(CONTEXT_SUFFIX) ? model.slice(0, -CONTEXT_SUFFIX.length) : '';
+  const claude = /^(?:opus|sonnet|haiku|fable|default|claude-.*)$/.test(base);
+  return claude && MODEL_NAMES.has(base) ? model : undefined;
 }
 
 export function effortLevel(value: unknown): string | undefined {

@@ -11,7 +11,10 @@ structured phase or run summary instead. LAN clients receive no free-form titles
 either: GitHub issues and PRs are labelled `owner/repo #123`, branches `branch 1`, worktrees
 `worktree 1` and Hatsu rows `Hatsu effort 1` or `Hatsu run 1`. One label per ref is used
 throughout a response, so branch, worktree and PR rows still fold together; branch links,
-which name the ref, are omitted. Model and phase values are kept only when they are known
+which name the ref, are omitted. An issue number in a branch name is resolved before the
+label replaces it, so the branch still groups with that issue. A Nen ledger's issue reference
+reaches LAN clients only when it names an issue in the row's own repository. Model values are
+kept only when they are exact known model names, and phase values only when they are known
 names. The full titles and refs appear on authenticated loopback. The server filters the
 remaining loopback-only text
 for common credential formats, command-line secrets, signed-URL parameters and local paths, and
@@ -20,7 +23,10 @@ limits note length. Links come from verified GitHub repository references only.
 ## Project families
 
 Almighty discovers repositories from the GitHub CLI's authenticated catalog and Git origins
-under `~/Code`. Matching ignores case. The current default families are:
+under `~/Code`. When the server's environment sets `GH_TOKEN` (or `GITHUB_TOKEN`), the GitHub CLI
+authenticates only with that token, against an empty private configuration directory, so a
+dashboard read never refreshes or rewrites the stored `gh` login. Without a token it keeps
+using the stored `gh` login. Matching ignores case. The current default families are:
 
 | Family     | Repositories and discovery                                                                                                      |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------- |

@@ -235,6 +235,10 @@ describe('local Hatsu evidence', () => {
       expect(result.failures).toBe(1);
       expect(result.efforts).toHaveLength(2);
       expect(result.efforts[0]?.note).toBe('last note');
+      // nen is never started in the checkout: it names it only through the absolute --repo.
+      const nen = run.mock.calls.find(([tool]) => tool === 'nen')!;
+      expect(nen[1]).toEqual(['phase', 'list', '--repo', home, '--json']);
+      expect(nen[2]).toBeUndefined();
       expect(await validCheckout(home)).toBe(true);
       run.mockRejectedValue(new Error('offline'));
       expect(

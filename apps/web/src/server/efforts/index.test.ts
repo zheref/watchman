@@ -626,6 +626,8 @@ describe('shared-viewer minimisation', () => {
       return value;
     });
     for (const value of strings) expect(value).not.toMatch(/night|jar|Ship|Plan /);
+    // The ledger's own-repository numeric issue survives the labels.
+    expect(runRow?.assignments?.[0]?.issueId).toBe(titled.id);
 
     // Privileged loopback keeps the full (redacted) text.
     const loopback = combineEfforts(
@@ -647,5 +649,90 @@ describe('shared-viewer minimisation', () => {
     expect(loopbackJson).toContain(`run-${codename}`);
     expect(loopbackJson).toContain(`notes on ${codename}`);
     expect(loopbackJson).not.toContain('SyntheticTitleSecret');
+  });
+
+  it('drops a ledger issue reference that names another repository for LAN viewers', () => {
+    const codename = ['night', 'jar'].join('');
+    const elsewhere = `${codename}-org/${codename}-plans`;
+    const run = manifestEffort(repo, {
+      contract: 'nen.run/v1',
+      id: 'run-1',
+      repo: repo.slug,
+      startedAt: old,
+      claims: [
+        { issue: `${elsewhere}#5`, at: old },
+        { issue: `${repo.slug}#1`, at: old },
+      ],
+    })!;
+    const ledger = phaseEffort(
+      repo,
+      {
+        effort: `${elsewhere}#6`,
+        state: 'ok',
+        newest: { phase: 'ren', startedAt: old },
+      },
+      {},
+    )!;
+    const shared = combineEfforts([], [run, ledger], config, new Date(at), undefined, false);
+    expect(JSON.stringify(shared)).not.toContain(codename);
+    const issues = shared.flatMap((row) => row.assignments?.map(({ issueId }) => issueId) ?? []);
+    expect(issues.filter(Boolean)).toEqual(['issue:example/watchman:1']);
+    // Loopback keeps the owner's cross-repository reference.
+    const loopback = combineEfforts([], [run, ledger], config, new Date(at), undefined, true);
+    expect(JSON.stringify(loopback)).toContain(`issue:${elsewhere}:5`);
+  });
+
+  it('keeps branch-numbered issue grouping after branch names become labels', () => {
+    const issue42 = { ...base, id: `issue:${repo.slug}:42`, number: 42, updatedAt: at };
+    const pull = {
+      ...base,
+      id: `pull-request:${repo.slug}:7`,
+      number: 7,
+      type: 'pull-request' as const,
+      status: 'in-review' as const,
+      branch: 'codex/42-fix-crash',
+      headRepository: repo.slug,
+      updatedAt: at,
+    };
+    const branch = {
+      ...base,
+      id: `branch:${repo.slug}:42-local`,
+      type: 'branch' as const,
+      status: 'ongoing' as const,
+      branch: '42-local',
+      updatedAt: at,
+    };
+    const orphan = { ...branch, id: `branch:${repo.slug}:99-gone`, branch: '99-gone' };
+    const shared = combineEfforts(
+      [issue42, pull],
+      [branch, orphan],
+      config,
+      new Date(at),
+      undefined,
+      false,
+    );
+    expect(JSON.stringify(shared)).not.toMatch(/fix-crash|42-local|99-gone/);
+    expect(shared.find(({ type }) => type === 'pull-request')?.branchIssueId).toBe(issue42.id);
+    // Only an issue present in the feed is carried; a number with no issue row is not.
+    const carried = shared.filter(({ type }) => type === 'branch').map((row) => row.branchIssueId);
+    expect(carried.sort()).toEqual([issue42.id, undefined]);
+    const group = foldEfforts(shared).find(({ members }) =>
+      members.some(({ id }) => id === issue42.id),
+    );
+    expect(group?.members.map(({ type }) => type).sort()).toEqual([
+      'branch',
+      'issue',
+      'pull-request',
+    ]);
+    // Loopback keeps the real refs, from which the browser reads the number itself.
+    const loopback = combineEfforts(
+      [issue42, pull],
+      [branch, orphan],
+      config,
+      new Date(at),
+      undefined,
+      true,
+    );
+    expect(loopback.some(({ branchIssueId }) => branchIssueId)).toBe(false);
   });
 });

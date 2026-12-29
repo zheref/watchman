@@ -16,7 +16,8 @@ function branchKey(row: Effort): string | undefined {
     : undefined;
 }
 
-function numberedIssue(repository: string, branch: string | undefined): string | undefined {
+/** The issue a branch name numbers (`42-fix`, `feat/issue-42`), by the naming convention. */
+export function numberedIssue(repository: string, branch: string | undefined): string | undefined {
   if (!branch) return undefined;
   const numbers = new Set<string>();
   for (const refPart of branch.split('/')) {
@@ -130,7 +131,7 @@ export function foldEfforts(rows: Effort[]): FoldedEffort[] {
       for (const issue of issuesByBranch.get(key) ?? []) references.add(issue);
     }
     if (key && references.size === 0 && sameRepository && !issuesByBranch.has(key)) {
-      const issue = numberedIssue(pull.repository, pull.branch);
+      const issue = pull.branchIssueId ?? numberedIssue(pull.repository, pull.branch);
       if (issue && issuesById.has(issue)) references.add(issue);
     }
     for (const id of references) {
@@ -196,7 +197,7 @@ export function foldEfforts(rows: Effort[]): FoldedEffort[] {
       : byRef
         ? only(byRef)
         : key
-          ? numberedIssue(row.repository, row.branch)
+          ? (row.branchIssueId ?? numberedIssue(row.repository, row.branch))
           : undefined;
     const issue = id ? issuesById.get(id) : undefined;
     // A closed issue with a newly active branch represents unresolved follow-up work.
