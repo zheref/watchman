@@ -263,6 +263,29 @@ describe('createLanRequestHandler', () => {
     expect(passedReq.headers['x-middleware-subrequest']).toBeUndefined();
   });
 
+  it('never delegates an authenticated request to the Next image optimizer', async () => {
+    const delegate = vi.fn((_req: IncomingMessage, res: ServerResponse) => res.end('image'));
+    const handler = createLanRequestHandler({
+      locked: false,
+      user: 'watchman',
+      password: testPassword,
+      delegate,
+    });
+    for (const url of [
+      '/_next/image?url=%2Ffavicon.ico&w=64&q=75',
+      '/_next/image/',
+      '/_next/image.rsc',
+    ]) {
+      const r = fakeRes();
+      await handler(
+        fakeReq({ url, headers: { authorization: basicHeader('watchman', testPassword) } }),
+        r.res,
+      );
+      expect(r.statusCode, url).toBe(404);
+    }
+    expect(delegate).not.toHaveBeenCalled();
+  });
+
   it('injects x-prerender-revalidate on first load and whenever the snapshot directory changes', async () => {
     const snapDir = join(tempRoot, 'snaps');
     await mkdir(snapDir);

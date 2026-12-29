@@ -265,6 +265,11 @@ export function createLanRequestHandler(options: LanRequestHandlerOptions): Requ
     }
 
     const pathname = normalizePathname(req.url);
+    // The read-only gateway never reaches Next's image optimizer, which writes to disk.
+    if (pathname === '/_next/image' || pathname.startsWith('/_next/image/')) {
+      sendPlain(res, 404, 'Not found.\n');
+      return;
+    }
     const isStaticAsset = pathname.startsWith('/_next/static/');
     let pendingFingerprint: { route: string; fp: string } | null = null;
 
