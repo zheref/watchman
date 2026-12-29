@@ -154,9 +154,53 @@ for (const width of [375, 1440, 2400]) {
   });
 }
 
-test('pivot navigation uses native scrolling without arrow buttons', async ({ page }) => {
+const SNAPSHOT_VIEWS = [
+  { path: '/', label: 'start' },
+  { path: '/attention', label: 'attention' },
+  { path: '/flow', label: 'flow' },
+  { path: '/spend', label: 'spend' },
+  { path: '/metrics', label: 'metrics' },
+] as const;
+
+for (const { path, label } of SNAPSHOT_VIEWS) {
+  test(`the ${label} pivot wraps like main and shows its active link on load at 375px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto(path);
+    const nav = page.getByRole('navigation', { name: 'Dashboard views' });
+    const links = nav.getByRole('link');
+    await expect(links).toHaveCount(6);
+    // The snapshot views keep origin/main's wrapping list, not the Efforts scroll strip.
+    await expect(nav.locator('[data-scroll-viewport]')).toHaveCount(0);
+    await expect(nav.getByRole('list')).toHaveCount(1);
+    const active = nav.locator('a[aria-current="page"]');
+    await expect(active).toHaveText(label);
+    await expect(active).toBeInViewport({ ratio: 1 });
+    // Nothing needs focus or scrolling to be reached: every link sits inside the viewport.
+    for (const box of await links.evaluateAll((nodes) =>
+      nodes.map((node) => node.getBoundingClientRect().toJSON() as DOMRect),
+    )) {
+      expect(box.left).toBeGreaterThanOrEqual(0);
+      expect(box.right).toBeLessThanOrEqual(375);
+    }
+    expect(await nav.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await noOverflow(page);
+  });
+}
+
+test('the efforts pivot strip shows its active link on load at 375px', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
-  await page.goto('/');
+  await showProjects(page);
+  const nav = page.getByRole('navigation', { name: 'Dashboard views' });
+  const active = nav.locator('a[aria-current="page"]');
+  await expect(active).toHaveText('efforts');
+  await expect(active).toBeInViewport({ ratio: 1 });
+});
+
+test('the efforts pivot uses native scrolling without arrow buttons', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await showProjects(page);
   const nav = page.getByRole('navigation', { name: 'Dashboard views' });
   const area = nav.locator('[data-scroll-viewport]');
   await expect(nav.getByRole('link')).toHaveCount(6);
@@ -245,12 +289,12 @@ test('project and panorama strips have no arrow buttons and stop at both ends', 
   }
 });
 
-test('all pivot links fit and align on an ultrawide screen', async ({ page }) => {
+test('all efforts pivot links fit and align on an ultrawide screen', async ({ page }) => {
   await page.setViewportSize({ width: 2400, height: 900 });
-  await page.goto('/');
+  await showProjects(page);
   const nav = page.getByRole('navigation', { name: 'Dashboard views' });
   const area = nav.locator('[data-scroll-viewport]');
-  const heading = page.getByRole('heading', { name: 'start', level: 1 });
+  const heading = page.getByRole('heading', { name: 'efforts', level: 1 });
   await heading.evaluate((node) =>
     Promise.all(node.getAnimations().map((animation) => animation.finished)),
   );
@@ -321,9 +365,9 @@ test('native wheel moves project and panorama strips in both directions away fro
   }
 });
 
-test('focusing an offscreen pivot link reveals it', async ({ page, browserName }) => {
+test('focusing an offscreen efforts pivot link reveals it', async ({ page, browserName }) => {
   await page.setViewportSize({ width: 375, height: 812 });
-  await page.goto('/');
+  await showProjects(page);
   const nav = page.getByRole('navigation', { name: 'Dashboard views' });
   const area = nav.locator('[data-scroll-viewport]');
   const links = nav.getByRole('link');
