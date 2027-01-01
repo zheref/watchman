@@ -5,6 +5,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
   realpathSync,
   rmSync,
@@ -262,6 +263,82 @@ describe('real collector binaries', () => {
       GIT_OPTIONAL_LOCKS: '0',
       GIT_PAGER: 'cat',
       GH_PROMPT_DISABLED: '1',
+    });
+  });
+});
+
+describe('git remote helper deny', () => {
+  const git = resolveTool('git');
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it.each(['git', 'nen', 'gh'] as const)(
+    'sets an empty GIT_ALLOW_PROTOCOL for %s even when the parent allowed a custom helper',
+    (tool) => {
+      const env = childEnvironment(
+        tool,
+        { git: '/opt/real/bin/git', nen: '/opt/nen/bin/nen', gh: '/opt/gh/bin/gh' },
+        { PATH: '/usr/bin', GIT_ALLOW_PROTOCOL: 'watchmanprobe' },
+      );
+      expect(env.GIT_ALLOW_PROTOCOL).toBe('');
+    },
+  );
+
+  it.runIf(!!git)('denies a custom remote helper that protocol.allow=never cannot override', () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'watchman-helper-')));
+    dirs.push(home);
+    const repo = join(home, 'repo');
+    const helpers = join(home, 'helpers');
+    const log = join(home, 'helper.log');
+    mkdirSync(repo);
+    mkdirSync(helpers);
+    writeFileSync(log, '');
+    const helper = join(helpers, 'git-remote-watchmanprobe');
+    writeFileSync(
+      helper,
+      `#!/bin/sh\necho "helper-ran $*" >> '${log.replaceAll("'", `'\\''`)}'\necho 'fatal: helper should not have been invoked' >&2\nexit 1\n`,
+    );
+    chmodSync(helper, 0o755);
+    const plain = {
+      NODE_ENV: 'test',
+      HOME: home,
+      PATH: `${helpers}:/usr/bin:/bin`,
+    } as const;
+    execFileSync(git!, ['init', '-q'], { cwd: repo, env: plain });
+    execFileSync(git!, ['remote', 'add', 'probe', 'watchmanprobe::dummy'], {
+      cwd: repo,
+      env: plain,
+    });
+    execFileSync(git!, ['config', 'protocol.watchmanprobe.allow', 'always'], {
+      cwd: repo,
+      env: plain,
+    });
+
+    // Control: protocol.allow=never still lets an explicitly allowed custom helper run.
+    expect(() =>
+      execFileSync(git!, ['-c', 'protocol.allow=never', 'ls-remote', 'probe'], {
+        cwd: repo,
+        env: plain,
+      }),
+    ).toThrow();
+    expect(readFileSync(log, 'utf8')).toContain('helper-ran');
+    writeFileSync(log, '');
+
+    const env = childEnvironment('git', { git }, { ...plain, GIT_ALLOW_PROTOCOL: 'watchmanprobe' });
+    expect(env.GIT_ALLOW_PROTOCOL).toBe('');
+    expect(() =>
+      execFileSync(git!, ['ls-remote', 'probe'], {
+        cwd: repo,
+        env: env as NodeJS.ProcessEnv,
+      }),
+    ).toThrow(/transport 'watchmanprobe' not allowed/);
+    expect(readFileSync(log, 'utf8')).toBe('');
+    // Local collector reads still succeed with every transport denied.
+    execFileSync(git!, ['rev-parse', '--path-format=absolute', '--git-common-dir'], {
+      cwd: repo,
+      env: env as NodeJS.ProcessEnv,
     });
   });
 });

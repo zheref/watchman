@@ -405,6 +405,11 @@ export function childEnvironment(
     GIT_OPTIONAL_LOCKS: '0',
     // A partial clone must never lazily fetch (and write) missing objects during a read.
     GIT_NO_LAZY_FETCH: '1',
+    // Empty whitelist: Git refuses every transport, including a custom remote helper whose
+    // protocol.<name>.allow=always outranks protocol.allow=never on Git older than
+    // GIT_NO_LAZY_FETCH. Set for git, nen and gh so nested git inherits the same deny, and
+    // never copied from the parent, which may have allowed a helper.
+    GIT_ALLOW_PROTOCOL: '',
     GIT_NO_REPLACE_OBJECTS: '1',
     GIT_PAGER: 'cat',
     PAGER: 'cat',
@@ -459,7 +464,9 @@ const GIT_READ_ONLY_CONFIG = [
   '-c',
   'protocol.allow=never',
   // Before GIT_NO_LAZY_FETCH (Git 2.45) a transport's own setting outranks protocol.allow, so a
-  // partial clone could still lazily fetch a missing object; every transport is pinned off too.
+  // partial clone could still lazily fetch a missing object; every known transport is pinned off
+  // too. A custom helper with protocol.<name>.allow=always still outranks these pins; the empty
+  // GIT_ALLOW_PROTOCOL in childEnvironment is what refuses those helpers.
   ...['file', 'git', 'ssh', 'http', 'https', 'ext', 'ftp', 'ftps'].flatMap((transport) => [
     '-c',
     `protocol.${transport}.allow=never`,
