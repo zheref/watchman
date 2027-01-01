@@ -57,6 +57,34 @@ const control = {
   _focusVisible: { outline: '3px solid white', outlineOffset: '2px' },
 } as const;
 
+function ResetFiltersButton({ onReset }: { onReset: () => void }) {
+  return (
+    <chakra.button
+      css={control}
+      type="button"
+      cursor="pointer"
+      _focusVisible={tileFocus}
+      onClick={onReset}
+    >
+      Reset filters
+    </chakra.button>
+  );
+}
+
+function ShowAllStatusesButton({ onShowAll }: { onShowAll: () => void }) {
+  return (
+    <chakra.button
+      css={control}
+      type="button"
+      cursor="pointer"
+      _focusVisible={tileFocus}
+      onClick={onShowAll}
+    >
+      Show all statuses
+    </chakra.button>
+  );
+}
+
 function EffortStatus({ effort }: { effort: Effort }) {
   return (
     <chakra.span
@@ -211,6 +239,15 @@ export function EffortBoard({ effortId }: { effortId?: string } = {}) {
   const [staleOnly, setStaleOnly] = useState(false);
   const [family, setFamily] = useState('all');
   const [sort, setSort] = useState('updated');
+  const filtersActive =
+    query !== '' || status !== 'active' || type !== 'all' || staleOnly || family !== 'all';
+  const resetFilters = () => {
+    setQuery('');
+    setStatus('active');
+    setType('all');
+    setStaleOnly(false);
+    setFamily('all');
+  };
   // Snapshot-dependent controls first render after the client has loaded its saved order.
   const [familyOrder, setFamilyOrder] = useState<FamilyOrder>(readFamilyOrder);
   const [limit, setLimit] = useState(50);
@@ -488,6 +525,7 @@ export function EffortBoard({ effortId }: { effortId?: string } = {}) {
                 <StaleFlag />
                 Stale · {countLabel(folded.filter((e) => e.stale).length)}
               </chakra.button>
+              {filtersActive && <ResetFiltersButton onReset={resetFilters} />}
               <chakra.select
                 css={control}
                 aria-label="Sort efforts"
@@ -606,8 +644,18 @@ export function EffortBoard({ effortId }: { effortId?: string } = {}) {
                 Show more efforts
               </chakra.button>
             )}
-            {complete && efforts.length === 0 && (
-              <chakra.p py="6">No efforts match these filters.</chakra.p>
+            {folded.length > 0 && efforts.length === 0 ? (
+              <>
+                <chakra.p py="6">No efforts match the current filters.</chakra.p>
+                {filtersActive ? (
+                  <ResetFiltersButton onReset={resetFilters} />
+                ) : (
+                  <ShowAllStatusesButton onShowAll={() => setStatus('all')} />
+                )}
+              </>
+            ) : (
+              complete &&
+              efforts.length === 0 && <chakra.p py="6">No efforts match these filters.</chakra.p>
             )}
             <chakra.button
               css={control}

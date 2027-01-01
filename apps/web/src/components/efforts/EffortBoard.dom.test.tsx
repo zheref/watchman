@@ -533,6 +533,168 @@ describe('interactive efforts', () => {
     await load();
     expect(familyTiles()).toEqual(['Almighty', 'Anteiku', 'Filo', 'Kro']);
   });
+  it('hides Reset filters while the board is at its default filter state', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => snapshot,
+    } as Response);
+    await load();
+    expect(container.querySelector('[aria-label="Search efforts"]')).toHaveProperty('value', '');
+    expect(container.querySelector('[aria-label="Filter status"]')).toHaveProperty(
+      'value',
+      'active',
+    );
+    expect(container.querySelector('[aria-label="Filter type"]')).toHaveProperty('value', 'all');
+    expect(button('Stale · 1').getAttribute('aria-pressed')).toBe('false');
+    expect(container.querySelector('[aria-label="Tools"]')?.getAttribute('aria-pressed')).toBe(
+      'false',
+    );
+    expect(
+      [...container.querySelectorAll('button')].some((element) =>
+        element.textContent?.includes('Reset filters'),
+      ),
+    ).toBe(false);
+    await change(container.querySelector('[aria-label="Sort efforts"]')!, 'title');
+    await click(button('List'));
+    expect(
+      [...container.querySelectorAll('button')].some((element) =>
+        element.textContent?.includes('Reset filters'),
+      ),
+    ).toBe(false);
+  });
+  it.each([
+    {
+      name: 'search query',
+      apply: async () =>
+        change(container.querySelector('[aria-label="Search efforts"]')!, 'Fix it'),
+    },
+    {
+      name: 'status',
+      apply: async () => change(container.querySelector('[aria-label="Filter status"]')!, 'all'),
+    },
+    {
+      name: 'type',
+      apply: async () => change(container.querySelector('[aria-label="Filter type"]')!, 'issue'),
+    },
+    {
+      name: 'stale-only toggle',
+      apply: async () => click(button('Stale · 1')),
+    },
+    {
+      name: 'family selection',
+      apply: async () => click(button('Tools')),
+    },
+  ])('shows Reset filters when the $name changes and restores every default', async ({ apply }) => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => snapshot,
+    } as Response);
+    await load();
+    await apply();
+    const reset = button('Reset filters');
+    expect(reset).toBeTruthy();
+    expect(reset.tagName).toBe('BUTTON');
+    expect(reset.getAttribute('type')).toBe('button');
+    reset.focus();
+    expect(document.activeElement).toBe(reset);
+    await click(reset);
+    expect(container.querySelector('[aria-label="Search efforts"]')).toHaveProperty('value', '');
+    expect(container.querySelector('[aria-label="Filter status"]')).toHaveProperty(
+      'value',
+      'active',
+    );
+    expect(container.querySelector('[aria-label="Filter type"]')).toHaveProperty('value', 'all');
+    expect(button('Stale · 1').getAttribute('aria-pressed')).toBe('false');
+    expect(container.querySelector('[aria-label="Tools"]')?.getAttribute('aria-pressed')).toBe(
+      'false',
+    );
+    expect(container.textContent).toContain('#1 · Fix it');
+    expect(container.textContent).not.toContain('Done');
+    expect(
+      [...container.querySelectorAll('button')].some((element) =>
+        element.textContent?.includes('Reset filters'),
+      ),
+    ).toBe(false);
+  });
+  it('restores every filter together from a combined non-default state', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => snapshot,
+    } as Response);
+    await load();
+    await change(container.querySelector('[aria-label="Search efforts"]')!, 'Fix');
+    await change(container.querySelector('[aria-label="Filter status"]')!, 'all');
+    await change(container.querySelector('[aria-label="Filter type"]')!, 'issue');
+    await click(button('Stale · 1'));
+    await click(button('Tools'));
+    await click(button('Reset filters'));
+    expect(container.querySelector('[aria-label="Search efforts"]')).toHaveProperty('value', '');
+    expect(container.querySelector('[aria-label="Filter status"]')).toHaveProperty(
+      'value',
+      'active',
+    );
+    expect(container.querySelector('[aria-label="Filter type"]')).toHaveProperty('value', 'all');
+    expect(button('Stale · 1').getAttribute('aria-pressed')).toBe('false');
+    expect(container.querySelector('[aria-label="Tools"]')?.getAttribute('aria-pressed')).toBe(
+      'false',
+    );
+    expect(container.textContent).toContain('#1 · Fix it');
+  });
+  it.each([
+    { name: 'complete', refreshing: false },
+    { name: 'partial', refreshing: true },
+  ])(
+    'shows a zero-match message and Reset filters on a $name collection',
+    async ({ refreshing }) => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: true,
+        json: async () => ({ ...snapshot, refreshing }),
+      } as Response);
+      await load();
+      await change(container.querySelector('[aria-label="Search efforts"]')!, 'no-such-effort');
+      expect(container.textContent).toContain('No efforts match the current filters.');
+      expect(container.textContent).not.toContain('#1 · Fix it');
+      const resets = [...container.querySelectorAll('button')].filter(
+        (element) => element.textContent === 'Reset filters',
+      );
+      expect(resets.length).toBeGreaterThanOrEqual(1);
+      expect(resets.every((element) => element.getAttribute('type') === 'button')).toBe(true);
+      await click(resets.at(-1)!);
+      expect(container.textContent).toContain('#1 · Fix it');
+      expect(container.textContent).not.toContain('No efforts match the current filters.');
+      expect(container.querySelector('[aria-label="Search efforts"]')).toHaveProperty('value', '');
+    },
+  );
+  it('recovers a closed-only snapshot at default filters without Reset filters', async () => {
+    const closedOnly = {
+      ...snapshot,
+      efforts: [snapshot.efforts[1]],
+    };
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => closedOnly,
+    } as Response);
+    await load();
+    expect(container.querySelector('[aria-label="Filter status"]')).toHaveProperty(
+      'value',
+      'active',
+    );
+    expect(container.textContent).toContain('No efforts match the current filters.');
+    expect(container.textContent).not.toContain('Done');
+    expect(
+      [...container.querySelectorAll('button')].some((element) =>
+        element.textContent?.includes('Reset filters'),
+      ),
+    ).toBe(false);
+    const showAll = button('Show all statuses');
+    expect(showAll).toBeTruthy();
+    expect(showAll.tagName).toBe('BUTTON');
+    expect(showAll.getAttribute('type')).toBe('button');
+    await click(showAll);
+    expect(container.querySelector('[aria-label="Filter status"]')).toHaveProperty('value', 'all');
+    expect(container.textContent).toContain('Done');
+    expect(container.textContent).not.toContain('No efforts match the current filters.');
+  });
   it('does not request effort data when access is unavailable', async () => {
     const fetchMock = vi
       .spyOn(globalThis, 'fetch')
