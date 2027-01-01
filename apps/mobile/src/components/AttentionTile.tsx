@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react';
 import { AccessibilityInfo, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { AttentionItemView, AttentionTileView } from '../lib/attention-view';
-import { showManualBadge, stampText, tileLabel } from '../lib/attention-view';
+import { rowMeta, showManualBadge, stampText, tileLabel } from '../lib/attention-view';
 import { LINK_FAILED_MESSAGE, openLink } from '../lib/open-link';
 import { COLORS, FONT, LINE, MIN_TARGET, SPACE, TRACK, TYPE, lineHeight } from '../theme';
 
@@ -37,9 +37,7 @@ function Row({ item, onOpen }: { item: AttentionItemView; onOpen: (url: string) 
       </Text>
       <View style={styles.rowBody}>
         <Text style={styles.rowTitle}>{item.title}</Text>
-        <Text style={styles.rowMeta}>
-          {`${item.kindLabel} · ${item.project} · waiting ${item.waited}`}
-        </Text>
+        <Text style={styles.rowMeta}>{rowMeta(item)}</Text>
         <Text style={styles.rowStamp}>{stampText(item.stamp)}</Text>
         <Text style={styles.rowHost}>{`opens ${item.host} ›`}</Text>
       </View>

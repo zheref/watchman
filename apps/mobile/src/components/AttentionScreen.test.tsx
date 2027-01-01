@@ -22,8 +22,20 @@ describe('AttentionScreen', () => {
       </SafeAreaProvider>,
     );
     expect(screen.getByRole('heading', { name: 'attention' })).toBeDefined();
-    expect(screen.getByText('watchman')).toBeDefined();
+    expect(screen.getByText('almighty')).toBeDefined();
     const tile = screen.getByRole('region', { name: tileLabel(loadAttentionTile()) });
     expect(within(tile).getAllByRole('link')).toHaveLength(5);
+  });
+
+  it('shows the almighty app label above the attention title', () => {
+    render(
+      <SafeAreaProvider initialMetrics={METRICS}>
+        <AttentionScreen />
+      </SafeAreaProvider>,
+    );
+    const app = screen.getByText('almighty');
+    const title = screen.getByRole('heading', { name: 'attention' });
+    expect(app.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByText('watchman')).toBeNull();
   });
 });
