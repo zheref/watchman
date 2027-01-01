@@ -1,4 +1,4 @@
-import { assertSnapshot, type Snapshot } from '@watchman/core';
+import { assertSnapshot, unavailableSnapshot, type Snapshot } from '@watchman/core';
 import empty from '@watchman/core/fixtures/synthetic/empty.json' with { type: 'json' };
 import full from '@watchman/core/fixtures/synthetic/full.json' with { type: 'json' };
 import sparse from '@watchman/core/fixtures/synthetic/sparse.json' with { type: 'json' };
@@ -8,9 +8,10 @@ import {
   flowOutputSchema,
   metricsOutputSchema,
   spendOutputSchema,
+  summaryOutputSchema,
 } from './schemas';
 import type { LoadedSnapshot } from './snapshot';
-import { attentionView, flowView, metricsView, spendView } from './views';
+import { attentionView, flowView, metricsView, spendView, summaryView } from './views';
 
 const NOW = new Date('2026-01-14T15:00:00Z');
 
@@ -28,6 +29,13 @@ const loaded = (
 const FULL = loaded(full);
 const SPARSE = loaded(sparse, { origin: 'file', source: 'file:snapshot-x.json' });
 const EMPTY = loaded(empty);
+const UNAVAILABLE = loaded(
+  unavailableSnapshot('the snapshot directory could not be listed (ENOENT)', NOW),
+  {
+    origin: 'unavailable',
+    source: 'snapshot directory',
+  },
+);
 
 /** A copy of full.json that is not marked synthetic, read from a file. */
 const REAL_LOOKING = loaded({ ...full, synthetic: undefined } as unknown, {
@@ -354,5 +362,145 @@ describe('metricsView', () => {
       delta: null,
       points: [last],
     });
+  });
+});
+
+describe('summaryView', () => {
+  it('returns one compact payload whose headlines match the four section views', () => {
+    const out = summaryView(FULL, {}, NOW);
+    expect(summaryOutputSchema.parse(out)).toEqual(out);
+    const attention = attentionView(FULL, {}, NOW);
+    const flow = flowView(FULL, {}, NOW);
+    const spend = spendView(FULL, {}, NOW);
+    const metrics = metricsView(FULL, {}, NOW);
+    if (
+      attention.attention.state !== 'value' ||
+      flow.flow.state !== 'value' ||
+      spend.spend.state !== 'value' ||
+      metrics.metrics.state !== 'no_data'
+    ) {
+      throw new Error('expected the full fixture headlines');
+    }
+    expect(out).toMatchObject({
+      synthetic: true,
+      evaluated_at: NOW.toISOString(),
+      snapshot: { origin: 'synthetic-fixture', generated_at: '2026-01-14T15:00:00Z' },
+      filter: {},
+      attention: {
+        state: 'value',
+        waiting: attention.attention.total,
+        top: {
+          title: attention.attention.items[0]!.title,
+          score: attention.attention.items[0]!.score,
+        },
+      },
+      flow: {
+        state: 'value',
+        done_this_week: flow.flow.throughput.this_week,
+        done_last_week: flow.flow.throughput.last_week,
+        delta: flow.flow.throughput.delta,
+        open_prs: flow.flow.totals.open_prs,
+        open_issues: flow.flow.totals.open_issues,
+        stale_count: flow.flow.stale.length,
+      },
+      spend: {
+        state: 'value',
+        month: spend.spend.month,
+        total: expect.objectContaining({
+          state: spend.spend.total.state,
+          ...(spend.spend.total.state === 'value'
+            ? { usd: spend.spend.total.usd, cop: spend.spend.total.cop }
+            : {}),
+        }),
+      },
+      metrics: { state: 'no_data', reason: metrics.metrics.reason },
+    });
+    expect(out.attention).not.toHaveProperty('items');
+    expect(out.flow).not.toHaveProperty('projects');
+    expect(out.spend).not.toHaveProperty('providers');
+  });
+
+  it('narrows attention, flow and metrics by project, and answers no_data for spend', () => {
+    const out = summaryView(FULL, { project: 'Project Alpha' }, NOW);
+    const flow = flowView(FULL, { project: 'Project Alpha' }, NOW);
+    if (flow.flow.state !== 'value') throw new Error('expected a value');
+    expect(out.filter).toEqual({ project: 'Project Alpha' });
+    expect(out.attention).toMatchObject({ state: 'value', waiting: expect.any(Number) });
+    expect(out.flow).toMatchObject({
+      state: 'value',
+      open_prs: flow.flow.totals.open_prs,
+      open_issues: flow.flow.totals.open_issues,
+      stale_count: flow.flow.stale.length,
+    });
+    expect(out.spend).toMatchObject({
+      state: 'no_data',
+      reason: 'spend is reported per provider, not per project',
+    });
+    expect(summaryView(FULL, { project: 'Nope' }, NOW)).toMatchObject({
+      attention: { state: 'no_data', reason: 'no project named "Nope" in this snapshot' },
+      flow: { state: 'no_data' },
+      metrics: { state: 'no_data' },
+    });
+  });
+
+  it('reports metric count and a primary headline when a scorecard is present', () => {
+    const out = summaryView(SPARSE, {}, NOW);
+    expect(summaryOutputSchema.parse(out)).toEqual(out);
+    expect(out.metrics).toMatchObject({
+      state: 'value',
+      reported: 1,
+      total: 16,
+      primary: { project: 'Project Alpha', name: 'Visibility', latest: 70, delta: 10 },
+    });
+    expect(out.flow).toMatchObject({ state: 'no_data', reason: 'forge adapter not configured' });
+  });
+
+  it('reports every section as no_data on an empty snapshot, never invented figures', () => {
+    const out = summaryView(EMPTY, {}, NOW);
+    expect(summaryOutputSchema.parse(out)).toEqual(out);
+    for (const key of ['attention', 'flow', 'spend', 'metrics'] as const) {
+      expect(out[key]).toMatchObject({ state: 'no_data', reason: expect.any(String) });
+    }
+  });
+
+  it('reports every section as no_data when the snapshot directory is unavailable', () => {
+    const out = summaryView(UNAVAILABLE, {}, NOW);
+    expect(summaryOutputSchema.parse(out)).toEqual(out);
+    expect(out.synthetic).toBe(false);
+    expect(out.snapshot).toMatchObject({ origin: 'unavailable', file: 'snapshot directory' });
+    for (const key of ['attention', 'flow', 'spend', 'metrics'] as const) {
+      expect(out[key]).toMatchObject({
+        state: 'no_data',
+        reason: 'the snapshot directory could not be listed (ENOENT)',
+      });
+    }
+  });
+
+  it('unions source gaps across the four sections', () => {
+    const out = summaryView(
+      withSources([
+        { adapter: 'forge', status: 'failed', feeds: ['flow', 'attention'], reason: 'timed out' },
+        { adapter: 'board', status: 'no_data', feeds: ['flow'] },
+        { adapter: 'billing', status: 'failed', feeds: ['spend'] },
+        { adapter: 'ok', status: 'value', feeds: ['flow'] },
+      ]),
+      {},
+      NOW,
+    );
+    expect(out.gaps).toEqual([
+      { adapter: 'forge', status: 'failed', reason: 'timed out' },
+      { adapter: 'board', status: 'no_data' },
+      { adapter: 'billing', status: 'failed' },
+    ]);
+  });
+
+  it('omits the top item when nothing is waiting, and keeps a real zero', () => {
+    const known = summaryView(
+      FULL,
+      { project: 'Sample Orchard', since: '2026-01-14T00:00:00.000Z' },
+      NOW,
+    );
+    expect(known.attention).toMatchObject({ state: 'value', waiting: 0 });
+    expect(known.attention).not.toHaveProperty('top');
   });
 });

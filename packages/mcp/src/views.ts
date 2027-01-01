@@ -1,5 +1,6 @@
 import {
   ATTENTION_LIMIT,
+  SECTION_KEYS,
   combineProvenance,
   countNotYetEligible,
   isAtOrAfter,
@@ -24,10 +25,16 @@ import {
   type Snapshot,
 } from '@watchman/core';
 import type { LoadedSnapshot } from './snapshot';
-import type { AttentionOutput, FlowOutput, MetricsOutput, SpendOutput } from './schemas';
+import type {
+  AttentionOutput,
+  FlowOutput,
+  MetricsOutput,
+  SpendOutput,
+  SummaryOutput,
+} from './schemas';
 
 /**
- * The four responses, built from one loaded snapshot, a resolved filter and `now`. Pure: the same
+ * The responses, built from one loaded snapshot, a resolved filter and `now`. Pure: the same
  * inputs always give the same JSON, which is what CONTRACT.md's examples and the tests rely on.
  * Each narrows only what carries a project or a date, and says so where something cannot be
  * narrowed (the board, spend per project) instead of guessing.
@@ -35,6 +42,9 @@ import type { AttentionOutput, FlowOutput, MetricsOutput, SpendOutput } from './
  * A section's stamp, and so the response's top-level `source` and `as_of`, is the combined
  * provenance of every record behind its figures (core's `combineProvenance`, as the web app's
  * tiles use): every source named, the oldest `as_of`, and `manual` when any part was typed in.
+ *
+ * `summaryView` is the executive overview: it reuses the four section views and keeps only the
+ * headline state and counts of each.
  */
 
 export interface ResolvedFilter {
@@ -401,3 +411,160 @@ type MetricCell = Extract<
   MetricsOutput['metrics'],
   { state: 'value' }
 >['projects'][number]['metrics'][number];
+
+// --- watchman_summary ----------------------------------------------------------------------------
+
+function gapRecord(g: ReturnType<typeof sourceGaps>[number]) {
+  return {
+    adapter: g.adapter,
+    status: g.status as 'no_data' | 'failed',
+    ...(g.reason !== undefined ? { reason: g.reason } : {}),
+  };
+}
+
+/** Gaps from every section, one row per adapter, failed preferred over no_data. */
+function summaryGaps(snapshot: Snapshot) {
+  const byAdapter = new Map<string, ReturnType<typeof gapRecord>>();
+  for (const key of SECTION_KEYS) {
+    for (const gap of sourceGaps(snapshot, key).map(gapRecord)) {
+      const previous = byAdapter.get(gap.adapter);
+      if (previous === undefined || (previous.status === 'no_data' && gap.status === 'failed')) {
+        byAdapter.set(gap.adapter, gap);
+      }
+    }
+  }
+  return [...byAdapter.values()];
+}
+
+function compactAttention(view: AttentionOutput): SummaryOutput['attention'] {
+  const section = view.attention;
+  if (section.state === 'no_data') return section;
+  const top = section.items[0];
+  return {
+    state: 'value',
+    ...stamp(section),
+    waiting: section.total,
+    ...(top !== undefined ? { top: { title: top.title, score: top.score } } : {}),
+  };
+}
+
+function compactFlow(view: FlowOutput): SummaryOutput['flow'] {
+  const section = view.flow;
+  if (section.state === 'no_data') return section;
+  return {
+    state: 'value',
+    ...stamp(section),
+    done_this_week: section.throughput.this_week,
+    done_last_week: section.throughput.last_week,
+    delta: section.throughput.delta,
+    open_prs: section.totals.open_prs,
+    open_issues: section.totals.open_issues,
+    stale_count: section.stale.length,
+  };
+}
+
+function compactSpend(view: SpendOutput): SummaryOutput['spend'] {
+  const section = view.spend;
+  if (section.state === 'no_data') return section;
+  const quotas = section.providers.flatMap((p) =>
+    p.quota.state === 'value' ? [{ id: p.id, label: p.label, quota: p.quota }] : [],
+  );
+  const highest = quotas.reduce<(typeof quotas)[number] | undefined>((best, row) => {
+    if (best === undefined || row.quota.percent > best.quota.percent) return row;
+    return best;
+  }, undefined);
+  return {
+    state: 'value',
+    ...stamp(section),
+    month: section.month,
+    total:
+      section.total.state === 'no_data'
+        ? section.total
+        : {
+            state: 'value',
+            usd: section.total.usd,
+            cop: section.total.cop,
+            partial: section.total.partial,
+            missing: section.total.missing,
+            ...stamp(section.total),
+          },
+    quota: {
+      reported: quotas.length,
+      exceeded: quotas.filter((row) => row.quota.exceeded).length,
+      ...(highest !== undefined
+        ? {
+            highest: {
+              id: highest.id,
+              label: highest.label,
+              percent: highest.quota.percent,
+              resets_in: highest.quota.resets_in,
+            },
+          }
+        : {}),
+    },
+  };
+}
+
+function compactMetrics(view: MetricsOutput): SummaryOutput['metrics'] {
+  const section = view.metrics;
+  if (section.state === 'no_data') return section;
+  const cells = section.projects.flatMap((p) =>
+    p.metrics.map((cell) => ({ project: p.project, cell })),
+  );
+  const reported = cells.filter(
+    (row): row is { project: string; cell: Extract<MetricCell, { state: 'value' }> } =>
+      row.cell.state === 'value',
+  );
+  const first = reported[0];
+  return {
+    state: 'value',
+    ...stamp(section),
+    reported: reported.length,
+    total: cells.length,
+    ...(first !== undefined
+      ? {
+          primary: {
+            project: first.project,
+            name: first.cell.name,
+            latest: first.cell.latest,
+            delta: first.cell.delta,
+          },
+        }
+      : {}),
+  };
+}
+
+export function summaryView(
+  loaded: LoadedSnapshot,
+  filter: ResolvedFilter,
+  now: Date,
+): SummaryOutput {
+  const attention = compactAttention(attentionView(loaded, filter, now));
+  const flow = compactFlow(flowView(loaded, filter, now));
+  const spend = compactSpend(spendView(loaded, filter, now));
+  const metrics = compactMetrics(metricsView(loaded, filter, now));
+  const combined = combineProvenance([attention, flow, spend, metrics]);
+  const gaps = summaryGaps(loaded.snapshot);
+  const { snapshot } = loaded;
+  return {
+    source: combined.source,
+    as_of: combined.as_of,
+    synthetic: loaded.origin === 'synthetic-fixture' || snapshot.synthetic === true,
+    evaluated_at: now.toISOString(),
+    snapshot: {
+      origin: loaded.origin,
+      file: loaded.source,
+      generated_at: snapshot.generated_at,
+      ...(loaded.skipped.length > 0 ? { skipped: loaded.skipped } : {}),
+    },
+    filter: {
+      ...(filter.project !== undefined ? { project: filter.project } : {}),
+      ...(filter.since !== undefined ? { since: filter.since } : {}),
+    },
+    ...(gaps.length > 0 ? { gaps } : {}),
+    attention,
+    flow,
+    spend,
+    metrics,
+  };
+}
