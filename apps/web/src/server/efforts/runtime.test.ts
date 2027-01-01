@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -30,6 +31,9 @@ import {
   resetEffortTools,
   resolveEffortTools,
   resolveTool,
+  storedGhAccessToken,
+  storedGhConfigDir,
+  storedGhLoginDir,
   surfaceName,
   verifyGitBinding,
 } from './runtime';
@@ -271,21 +275,49 @@ describe('gh stored login directory', () => {
   const workDir = '/private/watchman-efforts';
   const cwd = '/repo/watchman';
 
-  it('resolves a relative GH_CONFIG_DIR to an absolute path when no token is set', () => {
+  it('resolves a relative GH_CONFIG_DIR to an absolute path against the process cwd', () => {
+    expect(storedGhConfigDir('relative/gh-config', cwd)).toBe(resolve(cwd, 'relative/gh-config'));
+    expect(isAbsolute(storedGhConfigDir('relative/gh-config', cwd)!)).toBe(true);
+    expect(storedGhLoginDir({ GH_CONFIG_DIR: 'relative/gh-config' }, cwd)).toBe(
+      resolve(cwd, 'relative/gh-config'),
+    );
+  });
+
+  it('preserves an absolute GH_CONFIG_DIR', () => {
+    const stored = '/home/u/.config/gh';
+    expect(storedGhConfigDir(stored, cwd)).toBe(stored);
+    expect(storedGhLoginDir({ GH_CONFIG_DIR: stored }, cwd)).toBe(stored);
+  });
+
+  it.each([undefined, '', '   '])(
+    'falls back to the default gh login directory when GH_CONFIG_DIR is unset or blank (%j)',
+    (configDir) => {
+      expect(storedGhConfigDir(configDir, cwd)).toBe(configDir);
+      expect(
+        storedGhLoginDir(
+          { GH_CONFIG_DIR: configDir, XDG_CONFIG_HOME: '/home/u/.config', HOME: '/home/u' },
+          cwd,
+        ),
+      ).toBe('/home/u/.config/gh');
+      expect(storedGhLoginDir({ GH_CONFIG_DIR: configDir, HOME: '/home/u' }, cwd)).toBe(
+        '/home/u/.config/gh',
+      );
+    },
+  );
+
+  it('isolates collector gh to the private workDir directory when no token is set', () => {
     const env = childEnvironment(
       'gh',
       tools,
       { PATH: '/usr/bin', GH_CONFIG_DIR: 'relative/gh-config' },
       null,
       workDir,
-      cwd,
     );
-    expect(env.GH_CONFIG_DIR).toBe(resolve(cwd, 'relative/gh-config'));
-    expect(isAbsolute(env.GH_CONFIG_DIR!)).toBe(true);
-    expect(env.GH_CONFIG_DIR).not.toBe(join(workDir, 'gh'));
+    expect(env.GH_CONFIG_DIR).toBe(join(workDir, 'gh'));
+    expect(env.GH_CONFIG_DIR).not.toBe(resolve(cwd, 'relative/gh-config'));
   });
 
-  it('preserves an absolute GH_CONFIG_DIR when no token is set', () => {
+  it('isolates collector gh from an absolute stored GH_CONFIG_DIR when no token is set', () => {
     const stored = '/home/u/.config/gh';
     const env = childEnvironment(
       'gh',
@@ -293,9 +325,9 @@ describe('gh stored login directory', () => {
       { PATH: '/usr/bin', GH_CONFIG_DIR: stored },
       null,
       workDir,
-      cwd,
     );
-    expect(env.GH_CONFIG_DIR).toBe(stored);
+    expect(env.GH_CONFIG_DIR).toBe(join(workDir, 'gh'));
+    expect(env.GH_CONFIG_DIR).not.toBe(stored);
   });
 
   it.each(['GH_TOKEN', 'GITHUB_TOKEN'] as const)(
@@ -311,14 +343,13 @@ describe('gh stored login directory', () => {
         },
         null,
         workDir,
-        cwd,
       );
       expect(env.GH_CONFIG_DIR).toBe(join(workDir, 'gh'));
     },
   );
 
   it.each([undefined, '', '   '])(
-    'preserves an unset or blank GH_CONFIG_DIR (%j) when no token is set',
+    'isolates collector gh when GH_CONFIG_DIR is unset or blank (%j) and no token is set',
     (configDir) => {
       const env = childEnvironment(
         'gh',
@@ -326,9 +357,186 @@ describe('gh stored login directory', () => {
         { PATH: '/usr/bin', GH_CONFIG_DIR: configDir },
         null,
         workDir,
-        cwd,
       );
-      expect(env.GH_CONFIG_DIR).toBe(configDir);
+      expect(env.GH_CONFIG_DIR).toBe(join(workDir, 'gh'));
+    },
+  );
+});
+
+describe('stored gh access token', () => {
+  const dirs: string[] = [];
+  const scratch = () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'watchman-gh-login-')));
+    dirs.push(dir);
+    return dir;
+  };
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    resetEffortTools();
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  const TOKEN = ['fixture', 'stored', 'login'].join('-');
+  const QUERY = [
+    'api',
+    'graphql',
+    '--hostname',
+    'github.com',
+    '-f',
+    'query={ viewer { login } }',
+  ] as string[];
+  const HOSTS = `github.com:\n    oauth_token: ${TOKEN}\n    user: fixture\n`;
+
+  const fakeGh = (dir: string, stored: string, log: string) => {
+    const path = join(dir, 'gh-fixture');
+    writeFileSync(
+      path,
+      `#!/bin/sh
+stored=${JSON.stringify(stored)}
+log=${JSON.stringify(log)}
+if [ "$1" = auth ] && [ "$2" = token ]; then
+  case " $* " in
+    *" --no-refresh "*) ;;
+    *) printf refreshed > "$GH_CONFIG_DIR/refreshed"; exit 1 ;;
+  esac
+  if [ "$GH_CONFIG_DIR" = "$stored" ]; then
+    printf exposed > "$stored/exposed"
+  fi
+  node -e 'const fs=require("fs");const dir=process.argv[1];const log=process.argv[2];const d=fs.lstatSync(dir);const h=fs.lstatSync(dir+"/hosts.yml");fs.writeFileSync(log, JSON.stringify({dir:d.mode&511,hosts:h.mode&511,sameAsStored:dir===process.argv[3]}));' "$GH_CONFIG_DIR" "$log" "$stored"
+  printf '%s\\n' ${JSON.stringify(TOKEN)}
+  exit 0
+fi
+if [ "$GH_CONFIG_DIR" = "$stored" ]; then
+  printf mutated > "$stored/mutated"
+fi
+printf mutated > "$GH_CONFIG_DIR/collector-wrote"
+if [ -n "$GH_TOKEN" ] || [ -n "$GITHUB_TOKEN" ]; then
+  printf present > "$GH_CONFIG_DIR/token-present"
+fi
+printf '%s' '{"data":{}}'
+`,
+    );
+    chmodSync(path, 0o755);
+    return path;
+  };
+
+  const workDir = () => {
+    const dir = scratch();
+    chmodSync(dir, 0o700);
+    mkdirSync(join(dir, 'gh'), { mode: 0o700 });
+    return dir;
+  };
+
+  it('reads the stored token with --no-refresh from a private staging copy', async () => {
+    const stored = scratch();
+    const log = join(scratch(), 'probe.json');
+    writeFileSync(join(stored, 'hosts.yml'), HOSTS, { mode: 0o644 });
+    const before = readFileSync(join(stored, 'hosts.yml'));
+    const gh = fakeGh(scratch(), stored, log);
+    const token = await storedGhAccessToken(
+      gh,
+      { gh },
+      { PATH: process.env.PATH, GH_CONFIG_DIR: stored, HOME: scratch() },
+      null,
+      workDir(),
+    );
+    expect(token).toBe(TOKEN);
+    expect(readFileSync(join(stored, 'hosts.yml'))).toEqual(before);
+    expect(readdirSync(stored)).toEqual(['hosts.yml']);
+    expect(existsSync(join(stored, 'exposed'))).toBe(false);
+    const probe = JSON.parse(readFileSync(log, 'utf8')) as {
+      dir: number;
+      hosts: number;
+      sameAsStored: boolean;
+    };
+    expect(probe.sameAsStored).toBe(false);
+    expect(probe.dir).toBe(0o700);
+    expect(probe.hosts).toBe(0o600);
+  });
+
+  it('resolves a relative GH_CONFIG_DIR before reading the stored login', async () => {
+    const cwd = scratch();
+    const stored = join(cwd, 'relative-gh');
+    mkdirSync(stored);
+    writeFileSync(join(stored, 'hosts.yml'), HOSTS);
+    const log = join(scratch(), 'probe.json');
+    const gh = fakeGh(scratch(), stored, log);
+    await expect(
+      storedGhAccessToken(
+        gh,
+        { gh },
+        { PATH: process.env.PATH, GH_CONFIG_DIR: 'relative-gh', HOME: scratch() },
+        null,
+        workDir(),
+        cwd,
+      ),
+    ).resolves.toBe(TOKEN);
+    expect(readdirSync(stored)).toEqual(['hosts.yml']);
+  });
+
+  it('refuses a symlinked hosts.yml and never reads through it', async () => {
+    const stored = scratch();
+    const secret = join(scratch(), 'hosts.yml');
+    writeFileSync(secret, HOSTS);
+    symlinkSync(secret, join(stored, 'hosts.yml'));
+    const log = join(scratch(), 'probe.json');
+    const gh = fakeGh(scratch(), stored, log);
+    await expect(
+      storedGhAccessToken(
+        gh,
+        { gh },
+        { PATH: process.env.PATH, GH_CONFIG_DIR: stored, HOME: scratch() },
+        null,
+        workDir(),
+      ),
+    ).resolves.toBeUndefined();
+    expect(existsSync(log)).toBe(false);
+    expect(readFileSync(secret, 'utf8')).toBe(HOSTS);
+  });
+
+  it('lets polling use the stored login without writing the real gh config directory', async () => {
+    const home = scratch();
+    const stored = scratch();
+    writeFileSync(join(stored, 'hosts.yml'), HOSTS);
+    const before = readFileSync(join(stored, 'hosts.yml'));
+    const log = join(scratch(), 'probe.json');
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('GH_CONFIG_DIR', stored);
+    vi.stubEnv('GH_TOKEN', '');
+    vi.stubEnv('GITHUB_TOKEN', '');
+    vi.stubEnv('WATCHMAN_GH_BIN', fakeGh(scratch(), stored, log));
+    resetEffortTools();
+    await command('gh', QUERY, scratch());
+    const work = effortWorkDirectory()!;
+    expect(readFileSync(join(stored, 'hosts.yml'))).toEqual(before);
+    expect(readdirSync(stored)).toEqual(['hosts.yml']);
+    expect(existsSync(join(stored, 'mutated'))).toBe(false);
+    expect(existsSync(join(stored, 'exposed'))).toBe(false);
+    expect(readdirSync(work).filter((name) => name.startsWith('gh-login-'))).toEqual([]);
+    expect(readFileSync(join(work, 'gh', 'collector-wrote'), 'utf8')).toBe('mutated');
+    expect(readFileSync(join(work, 'gh', 'token-present'), 'utf8')).toBe('present');
+  });
+
+  it.each(['GH_TOKEN', 'GITHUB_TOKEN'] as const)(
+    'does not read the stored login when %s is set',
+    async (tokenKey) => {
+      const home = scratch();
+      const stored = scratch();
+      writeFileSync(join(stored, 'hosts.yml'), HOSTS);
+      const log = join(scratch(), 'probe.json');
+      vi.stubEnv('HOME', home);
+      vi.stubEnv('GH_CONFIG_DIR', stored);
+      vi.stubEnv('GH_TOKEN', '');
+      vi.stubEnv('GITHUB_TOKEN', '');
+      vi.stubEnv(tokenKey, ['placeholder', 'env', 'token'].join('-'));
+      vi.stubEnv('WATCHMAN_GH_BIN', fakeGh(scratch(), stored, log));
+      resetEffortTools();
+      await command('gh', QUERY, scratch());
+      expect(existsSync(log)).toBe(false);
+      expect(readdirSync(stored)).toEqual(['hosts.yml']);
+      expect(readdirSync(join(effortWorkDirectory()!, 'gh')).sort()).toEqual(
+        ['collector-wrote', 'token-present'].sort(),
+      );
     },
   );
 });

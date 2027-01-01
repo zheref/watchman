@@ -1,4 +1,13 @@
-import { lstatSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import {
+  lstatSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,9 +27,20 @@ vi.mock('node:child_process', async (importOriginal) => ({
     file: string,
     args: string[],
     options: Call['options'],
-    callback: (error: null, result: { stdout: string; stderr: string }) => void,
+    callback: (error: Error | null, result: { stdout: string; stderr: string }) => void,
   ) => {
     calls.push({ file, args, options });
+    if (args[0] === 'auth' && args[1] === 'token') {
+      if (!args.includes('--no-refresh')) {
+        callback(Object.assign(new Error('refused token refresh'), { code: 1 }), {
+          stdout: '',
+          stderr: '',
+        });
+        return;
+      }
+      callback(null, { stdout: 'fixture-stored-token\n', stderr: '' });
+      return;
+    }
     callback(null, { stdout: '{"efforts":[]}', stderr: '' });
   },
 }));
@@ -116,14 +136,41 @@ describe('collector child processes', () => {
     expect(readdirSync(join(work, 'gh'))).toEqual([]);
   });
 
-  it('keeps the stored gh login when no environment token is set, so GitHub data stays', async () => {
+  it('reads the stored gh login without handing its directory to collector gh', async () => {
+    const stored = scratch();
+    const hosts = 'github.com:\n    user: fixture\n';
+    writeFileSync(join(stored, 'hosts.yml'), hosts);
+    vi.stubEnv('GH_CONFIG_DIR', stored);
+    vi.stubEnv('GH_TOKEN', '');
+    vi.stubEnv('GITHUB_TOKEN', '');
+    await command('gh', QUERY, scratch());
+    const work = effortWorkDirectory()!;
+    const extract = calls.find((call) => call.args[0] === 'auth' && call.args[1] === 'token');
+    const collect = calls.find((call) => call.args[0] === 'api');
+    expect(extract?.args).toEqual(['auth', 'token', '--hostname', 'github.com', '--no-refresh']);
+    expect(extract?.options.env?.GH_CONFIG_DIR).not.toBe(stored);
+    expect(extract?.options.env?.GH_TOKEN).toBeUndefined();
+    expect(collect?.options.env?.GH_CONFIG_DIR).toBe(join(work, 'gh'));
+    expect(collect?.options.env?.GH_CONFIG_DIR).not.toBe(stored);
+    expect(collect?.options.env?.GH_TOKEN).toBe('fixture-stored-token');
+    expect(collect?.options.cwd).toBe(work);
+    expect(readFileSync(join(stored, 'hosts.yml'), 'utf8')).toBe(hosts);
+    expect(readdirSync(stored)).toEqual(['hosts.yml']);
+    expect(readdirSync(work).filter((name) => name.startsWith('gh-login-'))).toEqual([]);
+    expect(readdirSync(join(work, 'gh'))).toEqual([]);
+  });
+
+  it('still isolates gh when no environment token or stored login is available', async () => {
     const stored = scratch();
     vi.stubEnv('GH_CONFIG_DIR', stored);
     vi.stubEnv('GH_TOKEN', '');
     vi.stubEnv('GITHUB_TOKEN', '');
     await command('gh', QUERY, scratch());
     const [call] = calls;
-    expect(call?.options.env?.GH_CONFIG_DIR).toBe(stored);
+    expect(calls).toHaveLength(1);
+    expect(call?.args[0]).toBe('api');
+    expect(call?.options.env?.GH_CONFIG_DIR).toBe(join(effortWorkDirectory()!, 'gh'));
+    expect(call?.options.env?.GH_CONFIG_DIR).not.toBe(stored);
     expect(call?.options.cwd).toBe(effortWorkDirectory());
   });
 });

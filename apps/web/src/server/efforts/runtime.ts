@@ -6,6 +6,7 @@ import {
   closeSync,
   constants,
   chmodSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -356,6 +357,144 @@ export function storedGhConfigDir(
 }
 
 /**
+ * Directory gh itself would read the stored login from: GH_CONFIG_DIR, then XDG_CONFIG_HOME/gh,
+ * then HOME/.config/gh. Relative values are resolved against the process cwd, as in #31.
+ */
+export function storedGhLoginDir(
+  env: ToolEnv = process.env,
+  cwd: string = process.cwd(),
+): string | undefined {
+  const configured = env.GH_CONFIG_DIR;
+  if (configured !== undefined && configured.trim() !== '')
+    return storedGhConfigDir(configured, cwd);
+  const xdg = env.XDG_CONFIG_HOME;
+  if (xdg !== undefined && xdg.trim() !== '') {
+    const dir = join(xdg, 'gh');
+    return isAbsolute(dir) ? dir : resolve(cwd, dir);
+  }
+  return env.HOME && isAbsolute(env.HOME) ? join(env.HOME, '.config', 'gh') : undefined;
+}
+
+/** True when the server environment already carries a GitHub token for collector gh. */
+export function environmentGhToken(env: ToolEnv): boolean {
+  return Boolean(env.GH_TOKEN || env.GITHUB_TOKEN);
+}
+
+const GH_CONFIG_FILE_LIMIT = 64 * 1024;
+const GH_TOKEN_LIMIT = 4096;
+
+/**
+ * Read a stored gh config file only when it is a regular file, never through a symlink.
+ * The bytes stay in memory for a private staging copy; they are never logged.
+ */
+function readRegularFile(path: string, limit: number): Buffer | undefined {
+  let fd: number | undefined;
+  try {
+    if (!lstatSync(path).isFile()) return undefined;
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.size > limit) return undefined;
+    const data = Buffer.alloc(info.size);
+    const bytesRead = readSync(fd, data, 0, info.size, 0);
+    return data.subarray(0, bytesRead);
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+function usableGhToken(stdout: string): string | undefined {
+  const token = stdout.trim();
+  if (!token || token.length > GH_TOKEN_LIMIT || /[\s\0]/.test(token)) return undefined;
+  if (token.startsWith('{') || token.startsWith('[') || token.startsWith('<')) return undefined;
+  return token;
+}
+
+/**
+ * Copy hosts.yml and config.yml into a private staging directory. Collector gh never sees this
+ * copy: it is used only to read the current access token. A symlink is refused rather than
+ * followed, and every staged file is 0600 inside a 0700 directory.
+ */
+function stageStoredGhLogin(sourceDir: string, workDir: string): string | undefined {
+  let staging: string | undefined;
+  try {
+    const real = realpathSync(sourceDir);
+    if (!statSync(real).isDirectory()) return undefined;
+    if (!readRegularFile(join(real, 'hosts.yml'), GH_CONFIG_FILE_LIMIT)) return undefined;
+    staging = realpathSync(mkdtempSync(join(workDir, 'gh-login-')));
+    chmodSync(staging, 0o700);
+    for (const name of ['hosts.yml', 'config.yml'] as const) {
+      const data = readRegularFile(join(real, name), GH_CONFIG_FILE_LIMIT);
+      if (!data) continue;
+      const dest = join(staging, name);
+      writeFileSync(dest, data, { flag: 'wx', mode: 0o600 });
+      chmodSync(dest, 0o600);
+    }
+    return staging;
+  } catch {
+    if (staging)
+      try {
+        rmSync(staging, { recursive: true, force: true });
+      } catch {
+        // Best effort: the work directory is removed at process exit.
+      }
+    return undefined;
+  }
+}
+
+/**
+ * Read the current stored access token without refreshing it. `gh auth token --no-refresh` is
+ * gh's own read-only path: it returns the last stored token, including a refreshable
+ * credential's access token, and never contacts the token endpoint. The stored directory is
+ * never handed to that process; only a private staging copy is. Failures yield no token and
+ * never include gh's stdout, which would be the secret itself.
+ */
+export async function storedGhAccessToken(
+  gh: string,
+  tools: EffortTools,
+  env: ToolEnv,
+  gitBinding: string | null,
+  workDir: string,
+  cwd: string = process.cwd(),
+): Promise<string | undefined> {
+  const source = storedGhLoginDir(env, cwd);
+  if (!source) return undefined;
+  const staging = stageStoredGhLogin(source, workDir);
+  if (!staging) return undefined;
+  try {
+    const isolated = childEnvironment(
+      'gh',
+      tools,
+      { ...env, GH_TOKEN: undefined, GITHUB_TOKEN: undefined },
+      gitBinding,
+      workDir,
+    );
+    isolated.GH_CONFIG_DIR = staging;
+    const { stdout } = await exec(
+      gh,
+      ['auth', 'token', '--hostname', 'github.com', '--no-refresh'],
+      {
+        cwd: workDir,
+        env: isolated as NodeJS.ProcessEnv,
+        timeout: 10_000,
+        maxBuffer: 8 * 1024,
+        windowsHide: true,
+      },
+    );
+    return usableGhToken(stdout);
+  } catch {
+    return undefined;
+  } finally {
+    try {
+      rmSync(staging, { recursive: true, force: true });
+    } catch {
+      // Best effort: the work directory is removed at process exit.
+    }
+  }
+}
+
+/**
  * The minimal environment a collector child runs with. For nen and gh, PATH starts with the
  * private git binding so a `git` they run by name reaches the verified binary before any shim;
  * nen is never started without that binding (see `command`).
@@ -366,7 +505,6 @@ export function childEnvironment(
   env: ToolEnv = process.env,
   gitBinding: string | null = null,
   workDir: string | null = null,
-  cwd: string = process.cwd(),
 ): Record<string, string | undefined> {
   const git = tools.git;
   const bound = tool !== 'git' && gitBinding ? [gitBinding] : [];
@@ -385,13 +523,10 @@ export function childEnvironment(
     // directory: it never sees the stored login, so a read can neither refresh nor persist it.
     ...(tool === 'gh'
       ? {
-          // With an environment token, gh gets an empty private config directory, so it never
-          // sees the stored login. Without one it keeps the stored login, as before: the LAN
-          // service has no token, and dropping GitHub data would be a regression.
-          GH_CONFIG_DIR:
-            workDir && (env.GH_TOKEN || env.GITHUB_TOKEN)
-              ? join(workDir, 'gh')
-              : storedGhConfigDir(env.GH_CONFIG_DIR, cwd),
+          // Always isolate: the stored login directory is never handed to collector gh, whether
+          // or not an environment token is set. A stored access token is supplied as GH_TOKEN
+          // by `command` after a --no-refresh read, so GitHub collection still works.
+          GH_CONFIG_DIR: workDir ? join(workDir, 'gh') : undefined,
           GH_TOKEN: env.GH_TOKEN,
           GITHUB_TOKEN: env.GITHUB_TOKEN,
         }
@@ -552,7 +687,15 @@ export const command: EffortCommand = async (tool, args, cwd) => {
     const work = tool === 'git' ? null : effortWorkDirectory();
     if (tool !== 'git' && !work)
       throw new Error(`${tool} is unavailable: no private working directory could be made`);
-    const env = childEnvironment(tool, tools, process.env, binding, work);
+    let sourceEnv: ToolEnv = process.env;
+    // No environment token: read the stored access token without refreshing, then run gh with
+    // that token against the empty private config directory. The LAN service has no token, and
+    // dropping GitHub data would be a regression, but a poll must never rewrite the login.
+    if (tool === 'gh' && work && !environmentGhToken(process.env)) {
+      const stored = await storedGhAccessToken(binary, tools, process.env, binding, work);
+      if (stored) sourceEnv = { ...process.env, GH_TOKEN: stored };
+    }
+    const env = childEnvironment(tool, tools, sourceEnv, binding, work);
     const argv = tool === 'git' ? [...GIT_READ_ONLY_CONFIG, ...args] : args;
     const { stdout } = await exec(binary, argv, {
       // nen and gh never start in a checkout: a Bun build loads its working directory's config
