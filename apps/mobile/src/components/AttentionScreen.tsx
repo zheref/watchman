@@ -16,7 +16,7 @@ export function AttentionScreen() {
       <ScrollView contentContainerStyle={styles.scroll}>
         <View style={styles.content}>
           <View>
-            <Text style={styles.app}>watchman</Text>
+            <Text style={styles.app}>almighty</Text>
             <Text role="heading" style={styles.pivot} maxFontSizeMultiplier={1.2}>
               attention
             </Text>

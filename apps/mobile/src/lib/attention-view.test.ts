@@ -15,6 +15,7 @@ import { describe, expect, it } from 'vitest';
 import {
   attentionTile,
   attentionTileFromJson,
+  rowMeta,
   showManualBadge,
   stampText,
   tileLabel,
@@ -69,6 +70,29 @@ describe('the screen view-model on the bundled synthetic fixture', () => {
       expect(item.accessibilityLabel).toContain(item.title);
       expect(item.accessibilityLabel).toContain(item.stamp.source);
       expect(item.accessibilityLabel).toContain(item.stamp.asOfLabel);
+    }
+  });
+
+  it('puts a readable due date on a row that has due_at, including the accessible label', () => {
+    if (view.state !== 'value') throw new Error('expected a value');
+    const due = view.items.find((item) => item.id === 'lighthouse-decision-2');
+    expect(due).toBeDefined();
+    expect(due?.dueLabel).toBe('2026-01-14 20:00 UTC');
+    expect(rowMeta(due!)).toBe(
+      'Needs your decision · Demo Lighthouse · waiting 6h · due 2026-01-14 20:00 UTC',
+    );
+    expect(due?.accessibilityLabel).toContain('due 2026-01-14 20:00 UTC');
+  });
+
+  it('adds no due text when an item has no due_at', () => {
+    if (view.state !== 'value') throw new Error('expected a value');
+    const withoutDue = view.items.filter((item) => item.id !== 'lighthouse-decision-2');
+    expect(withoutDue.length).toBeGreaterThan(0);
+    for (const item of withoutDue) {
+      expect(item.dueLabel).toBeNull();
+      expect(rowMeta(item)).toBe(`${item.kindLabel} · ${item.project} · waiting ${item.waited}`);
+      expect(rowMeta(item)).not.toMatch(/\bdue\b/);
+      expect(item.accessibilityLabel).not.toMatch(/\bdue\b/);
     }
   });
 
