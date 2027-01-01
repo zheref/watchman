@@ -1,0 +1,1 @@
+- **Efforts stored gh login**: a relative `GH_CONFIG_DIR` is resolved to an absolute path against the server's working directory before GitHub collection starts `gh` in its private work directory, so the stored login is still found when no `GH_TOKEN` or `GITHUB_TOKEN` is set. An absolute `GH_CONFIG_DIR` is unchanged, and a token still uses the empty private `gh` directory.
