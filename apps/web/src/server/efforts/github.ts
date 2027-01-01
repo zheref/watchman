@@ -1,7 +1,13 @@
 import 'server-only';
 
 import type { Effort, EffortStatus } from '@/lib/efforts';
-import { inBatches, redactedText, timestamp, type EffortCommand } from './runtime';
+import {
+  GH_STORED_LOGIN_UNSUPPORTED,
+  inBatches,
+  redactedText,
+  timestamp,
+  type EffortCommand,
+} from './runtime';
 import type { RegisteredRepository } from './registry';
 
 type Kind = 'issue' | 'pull-request';
@@ -238,10 +244,15 @@ async function loadPages<T>(query: string, run: EffortCommand): Promise<QueryRes
     try {
       return JSON.parse((error as { stdout?: string }).stdout ?? '') as QueryResult<T>;
     } catch {
-      const { code, stderr } = error as { code?: string; stderr?: string };
+      const { code, stderr, message } = error as {
+        code?: string;
+        stderr?: string;
+        message?: string;
+      };
       return {
         terminal:
           code === 'ENOENT' ||
+          message === GH_STORED_LOGIN_UNSUPPORTED ||
           /HTTP (?:401|403|404|429)\b|gh auth login|rate limit/i.test(stderr ?? ''),
       };
     }

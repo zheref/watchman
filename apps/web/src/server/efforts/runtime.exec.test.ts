@@ -31,8 +31,26 @@ vi.mock('node:child_process', async (importOriginal) => ({
   ) => {
     calls.push({ file, args, options });
     if (args[0] === 'auth' && args[1] === 'token') {
+      if (args.includes('--help')) {
+        callback(null, {
+          stdout:
+            '      --no-refresh[=true|false]   Do not automatically refresh an expired token\n',
+          stderr: '',
+        });
+        return;
+      }
       if (!args.includes('--no-refresh')) {
         callback(Object.assign(new Error('refused token refresh'), { code: 1 }), {
+          stdout: '',
+          stderr: '',
+        });
+        return;
+      }
+      const staged = options.env?.GH_CONFIG_DIR
+        ? readFileSync(join(options.env.GH_CONFIG_DIR, 'hosts.yml'), 'utf8')
+        : '';
+      if (!staged.includes('user: fixture')) {
+        callback(Object.assign(new Error('staged login was incomplete'), { code: 1 }), {
           stdout: '',
           stderr: '',
         });
@@ -138,21 +156,25 @@ describe('collector child processes', () => {
 
   it('reads the stored gh login without handing its directory to collector gh', async () => {
     const stored = scratch();
-    const hosts = 'github.com:\n    user: fixture\n';
+    const hosts = 'github.com:\n    oauth_token: fixture-stored-token\n    user: fixture\n';
     writeFileSync(join(stored, 'hosts.yml'), hosts);
     vi.stubEnv('GH_CONFIG_DIR', stored);
     vi.stubEnv('GH_TOKEN', '');
     vi.stubEnv('GITHUB_TOKEN', '');
     await command('gh', QUERY, scratch());
     const work = effortWorkDirectory()!;
-    const extract = calls.find((call) => call.args[0] === 'auth' && call.args[1] === 'token');
+    const extract = calls.find(
+      (call) =>
+        call.args[0] === 'auth' && call.args[1] === 'token' && call.args.includes('--no-refresh'),
+    );
     const collect = calls.find((call) => call.args[0] === 'api');
     expect(extract?.args).toEqual(['auth', 'token', '--hostname', 'github.com', '--no-refresh']);
     expect(extract?.options.env?.GH_CONFIG_DIR).not.toBe(stored);
     expect(extract?.options.env?.GH_TOKEN).toBeUndefined();
     expect(collect?.options.env?.GH_CONFIG_DIR).toBe(join(work, 'gh'));
     expect(collect?.options.env?.GH_CONFIG_DIR).not.toBe(stored);
-    expect(collect?.options.env?.GH_TOKEN).toBe('fixture-stored-token');
+    expect(collect?.options.env?.GH_TOKEN).toBeUndefined();
+    expect(JSON.stringify(collect?.options.env ?? {})).not.toContain('fixture-stored-token');
     expect(collect?.options.cwd).toBe(work);
     expect(readFileSync(join(stored, 'hosts.yml'), 'utf8')).toBe(hosts);
     expect(readdirSync(stored)).toEqual(['hosts.yml']);
