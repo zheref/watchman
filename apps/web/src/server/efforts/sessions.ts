@@ -1,11 +1,13 @@
 import 'server-only';
 
 import { lstat, realpath } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join } from 'node:path';
+import { basename, isAbsolute, join } from 'node:path';
 import type { Effort, EffortStatus } from '@/lib/efforts';
 import {
   below,
   boundedText,
+  directDirectory,
+  directFile,
   directory,
   effortLevel,
   inBatches,
@@ -88,26 +90,6 @@ function sessionCheckout(
       (branch !== undefined && branch === checkout.branch && branch !== root.defaultBranch) ||
       undefined,
   };
-}
-
-async function directDirectory(path: string): Promise<boolean> {
-  try {
-    return (await realpath(path)) === path && (await lstat(path)).isDirectory();
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-    throw error;
-  }
-}
-
-async function directFile(path: string) {
-  if (!(await directDirectory(dirname(path)))) return undefined;
-  try {
-    const info = await lstat(path);
-    return info.isFile() ? info : undefined;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw error;
-  }
 }
 
 async function sessionCheckouts(git: LocalGit): Promise<NonNullable<SessionContext['checkouts']>> {
@@ -349,7 +331,7 @@ async function grokSessions(home: string, context: SessionContext): Promise<Effo
     const activity = new Map<string, { first: string; last: string }>();
     const info = await directFile(history);
     if (!info) return [];
-    // Re-vetted after the open, as for Codex and Claude logs: a swapped directory is never read.
+    // The open is bound to this canonical path, so a swapped ancestor is never read through.
     const text = await boundedText(history, MAX_BYTES, true, () => directFile(history));
     for (const row of records(text)) {
       const at = timestamp(row.timestamp);
@@ -438,7 +420,7 @@ export async function privateSessions(
   const sessions = await inBatches(files, 8, async (file) => {
     try {
       if (!(await directFile(file.path))) return null;
-      // Re-vetted after the open, so a directory swapped in between is never read through.
+      // The open is bound to this canonical path, so a swapped ancestor is never read through.
       const log = await boundedText(file.path, MAX_BYTES, true, () => directFile(file.path));
       return parseSession(file, log, context);
     } catch {

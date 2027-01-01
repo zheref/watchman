@@ -17,7 +17,8 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { open, readdir } from 'node:fs/promises';
+import { open, readdir, readlink, type FileHandle } from 'node:fs/promises';
+import type { Stats } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
@@ -588,16 +589,120 @@ export async function directory(path: string) {
   }
 }
 
+/**
+ * Darwin `O_NOFOLLOW_ANY`: refuse the open if any path component is a symlink. It cannot be
+ * combined with `O_NOFOLLOW` (EINVAL). Node does not export the constant.
+ */
+const DARWIN_O_NOFOLLOW_ANY = 0x20000000;
+
+/** Missing, escaped, or raced paths: the caller treats these as "not a direct file/directory". */
+const REFUSED_OPEN = new Set(['ENOENT', 'ELOOP', 'ENOTDIR', 'EINVAL', 'ENXIO']);
+
+function refusedOpen(error: unknown): boolean {
+  return REFUSED_OPEN.has((error as NodeJS.ErrnoException).code ?? '');
+}
+
+let darwinNoFollowAny: boolean | undefined;
+
+/**
+ * True when this process's `open` honours `O_NOFOLLOW_ANY`. `/var` is a symlink to
+ * `private/var` on macOS, so a successful open would mean the flag was ignored.
+ */
+function darwinRefusesSymlinkAncestors(): boolean {
+  if (darwinNoFollowAny !== undefined) return darwinNoFollowAny;
+  try {
+    closeSync(openSync('/var', constants.O_RDONLY | DARWIN_O_NOFOLLOW_ANY));
+    darwinNoFollowAny = false;
+  } catch (error) {
+    darwinNoFollowAny = (error as NodeJS.ErrnoException).code === 'ELOOP';
+  }
+  return darwinNoFollowAny;
+}
+
+function verifiedOpenFlags(directory = false): number | undefined {
+  let flags = constants.O_RDONLY | constants.O_NONBLOCK;
+  if (directory) flags |= constants.O_DIRECTORY;
+  if (process.platform === 'darwin') {
+    if (!darwinRefusesSymlinkAncestors()) return undefined;
+    return flags | DARWIN_O_NOFOLLOW_ANY;
+  }
+  if (process.platform === 'linux') return flags | constants.O_NOFOLLOW;
+  return undefined;
+}
+
+/**
+ * The canonical path of an opened descriptor. Linux reports it through `/proc/self/fd`.
+ * Darwin has no `/proc`; a successful `O_NOFOLLOW_ANY` open is already bound to `expected`.
+ */
+async function descriptorPath(fd: number, expected: string): Promise<string | undefined> {
+  if (process.platform === 'linux') {
+    try {
+      const actual = await readlink(`/proc/self/fd/${fd}`);
+      return actual.endsWith(' (deleted)') ? undefined : actual;
+    } catch {
+      return undefined;
+    }
+  }
+  if (process.platform === 'darwin') return expected;
+  return undefined;
+}
+
+/**
+ * Open `path` without following a symlink ancestor, then confirm the descriptor is that path.
+ * Separate `realpath` and `open` calls can be raced by swapping an ancestor directory; the
+ * descriptor is pinned, so a later swap cannot change what was opened.
+ */
+async function openVerified(path: string, directory = false): Promise<FileHandle | undefined> {
+  if (!isAbsolute(path)) return undefined;
+  const flags = verifiedOpenFlags(directory);
+  if (flags === undefined) return undefined;
+  let handle: FileHandle | undefined;
+  try {
+    handle = await open(path, flags);
+    if ((await descriptorPath(handle.fd, path)) !== path) {
+      await handle.close();
+      return undefined;
+    }
+    return handle;
+  } catch (error) {
+    if (handle) await handle.close().catch(() => undefined);
+    if (refusedOpen(error)) return undefined;
+    throw error;
+  }
+}
+
+/** True when `path` is an absolute directory reached without following any symlink. */
+export async function directDirectory(path: string): Promise<boolean> {
+  const handle = await openVerified(path, true);
+  if (!handle) return false;
+  try {
+    return (await handle.stat()).isDirectory();
+  } finally {
+    await handle.close();
+  }
+}
+
+/** The opened file's stats when `path` is a direct regular file, otherwise undefined. */
+export async function directFile(path: string): Promise<Stats | undefined> {
+  const handle = await openVerified(path);
+  if (!handle) return undefined;
+  try {
+    const info = await handle.stat();
+    return info.isFile() ? info : undefined;
+  } finally {
+    await handle.close();
+  }
+}
+
 /** The vetted identity of a path, or undefined when it no longer passes the caller's checks. */
 export type FileIdentity = () => Promise<{ dev: number; ino: number } | undefined>;
 
 /**
  * Read whole short files, or only both edges of append-only JSONL logs.
  *
- * `O_NOFOLLOW` guards only the last path component. When `identity` is given it is evaluated
- * after the open, and the opened descriptor must be that very file: a parent directory swapped
- * for a symlink between the caller's checks and the open yields a different (dev, ino) or fails
- * the re-check, and nothing is read.
+ * The open itself refuses a symlink ancestor on Darwin (`O_NOFOLLOW_ANY`) and, on Linux, the
+ * opened descriptor's `/proc/self/fd` path must equal `path`. When `identity` is given it is
+ * evaluated after the open, and the opened descriptor must be that very file.
  */
 export async function boundedText(
   path: string,
@@ -605,7 +710,8 @@ export async function boundedText(
   edges = false,
   identity?: FileIdentity,
 ): Promise<string> {
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const file = await openVerified(path);
+  if (!file) return '';
   try {
     const { size, mode, dev, ino } = await file.stat();
     if ((mode & constants.S_IFMT) !== constants.S_IFREG) return '';

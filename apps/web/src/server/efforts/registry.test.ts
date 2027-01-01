@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -103,7 +103,7 @@ describe('effort registry and sanitization', () => {
   });
 
   it('bounds reads and strips known secrets before trimming text', async () => {
-    const home = await mkdtemp(join(tmpdir(), 'efforts-runtime-'));
+    const home = await realpath(await mkdtemp(join(tmpdir(), 'efforts-runtime-')));
     try {
       const file = join(home, 'log');
       await writeFile(file, `first\n${'long'.repeat(100)}\nlast\n`);

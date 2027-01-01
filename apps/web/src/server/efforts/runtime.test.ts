@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -18,6 +19,8 @@ import {
   assertReadOnlyCommand,
   bindGitForChildren,
   boundedText,
+  directDirectory,
+  directFile,
   childEnvironment,
   command,
   effortGitBinding,
@@ -717,6 +720,85 @@ describe('bounded reads with a post-open identity check', () => {
       expect(await boundedText(log, 1024, true, swapped)).toBe('');
       expect(await boundedText(log, 1024, true, refused)).toBe('');
       expect(await boundedText(log, 1024, true)).toBe('{"ok":true}\n');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('direct reads that refuse a swapped or escaping ancestor', () => {
+  const scratch = () => realpathSync(mkdtempSync(join(tmpdir(), 'watchman-ancestor-')));
+
+  it('reads a legitimate canonical file and lists its direct directory', async () => {
+    const dir = scratch();
+    try {
+      const nested = join(dir, 'sessions', 'day');
+      mkdirSync(nested, { recursive: true });
+      const log = join(nested, 'session.jsonl');
+      writeFileSync(log, '{"ok":true}\n');
+      expect(await directDirectory(nested)).toBe(true);
+      expect(await directFile(log)).toMatchObject({ size: 12 });
+      expect(await boundedText(log, 1024, true)).toBe('{"ok":true}\n');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a file reached through a symlinked ancestor', async () => {
+    const dir = scratch();
+    try {
+      const real = join(dir, 'real', 'day');
+      mkdirSync(real, { recursive: true });
+      writeFileSync(join(real, 'session.jsonl'), '{"ok":true}\n');
+      mkdirSync(join(dir, 'decoy', 'day'), { recursive: true });
+      writeFileSync(join(dir, 'decoy', 'day', 'session.jsonl'), '{"secret":true}\n');
+      symlinkSync(join(dir, 'decoy'), join(dir, 'sessions'));
+      const escaped = join(dir, 'sessions', 'day', 'session.jsonl');
+      expect(await directDirectory(join(dir, 'sessions'))).toBe(false);
+      expect(await directDirectory(join(dir, 'sessions', 'day'))).toBe(false);
+      expect(await directFile(escaped)).toBeUndefined();
+      expect(await boundedText(escaped, 1024, true)).toBe('');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a file whose ancestor was swapped for a directory outside the root', async () => {
+    const dir = scratch();
+    try {
+      const nested = join(dir, 'home', 'sessions', 'day');
+      mkdirSync(nested, { recursive: true });
+      const log = join(nested, 'session.jsonl');
+      writeFileSync(log, '{"ok":true}\n');
+      const outside = join(dir, 'outside', 'day');
+      mkdirSync(outside, { recursive: true });
+      writeFileSync(join(outside, 'session.jsonl'), '{"escaped":true}\n');
+      renameSync(join(dir, 'home', 'sessions'), join(dir, 'home', 'sessions.moved'));
+      symlinkSync(join(dir, 'outside'), join(dir, 'home', 'sessions'));
+      expect(await directFile(log)).toBeUndefined();
+      expect(await boundedText(log, 1024, true)).toBe('');
+      expect(await boundedText(log, 1024, true)).not.toContain('escaped');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('never returns bytes from an ancestor swapped between the identity check and the open', async () => {
+    const dir = scratch();
+    try {
+      const nested = join(dir, 'root', 'sessions');
+      mkdirSync(nested, { recursive: true });
+      const log = join(nested, 'session.jsonl');
+      writeFileSync(log, '{"ok":true}\n');
+      const decoy = join(dir, 'decoy');
+      mkdirSync(decoy);
+      writeFileSync(join(decoy, 'session.jsonl'), '{"decoy":true}\n');
+      expect(await directFile(log)).toBeTruthy();
+      renameSync(nested, `${nested}.moved`);
+      symlinkSync(decoy, nested);
+      const text = await boundedText(log, 1024, true, () => directFile(log));
+      expect(text).toBe('');
+      expect(text).not.toContain('decoy');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
