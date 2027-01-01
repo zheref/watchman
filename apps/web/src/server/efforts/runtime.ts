@@ -14,7 +14,6 @@ import {
   readFileSync,
   readSync,
   realpathSync,
-  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -162,8 +161,6 @@ interface EffortToolState {
   work?: string | null;
   /** Cached `gh auth token --no-refresh` capability for one resolved binary. */
   ghNoRefresh?: { binary: string; supported: boolean };
-  /** Collectors currently using a stored access token written into the private gh directory. */
-  ghTokenHolders?: number;
 }
 
 const STATE = Symbol.for('watchman.effort-tools');
@@ -667,32 +664,32 @@ function collectorHostsBody(token: string): string {
 }
 
 /**
+ * A private 0700 configuration directory for one collector gh invocation. Concurrent collectors
+ * must not share hosts.yml: one invocation could otherwise consume or replace another's token.
+ */
+function makeCollectorGhConfigDir(workDir: string): string {
+  const dir = realpathSync(mkdtempSync(join(workDir, 'gh-')));
+  chmodSync(dir, 0o700);
+  if (!privateDirectory(dir)) {
+    removeQuietly(dir);
+    throw new Error('gh is unavailable: no private configuration directory could be made');
+  }
+  return dir;
+}
+
+/**
  * Hand the extracted access token to collector gh through a private hosts.yml, never through
  * GH_TOKEN. Node's `NODE_DEBUG=child_process` diagnostics print child environments, so an
  * extracted credential must not be placed there.
  */
-function acquireCollectorGhToken(workDir: string, token: string): boolean {
-  const dir = join(workDir, 'gh');
-  const dest = join(dir, 'hosts.yml');
-  const tmp = join(dir, `hosts.${process.hrtime.bigint()}.yml`);
+function writeCollectorGhToken(dir: string, token: string): boolean {
   try {
-    writePrivateFile(tmp, collectorHostsBody(token));
-    renameSync(tmp, dest);
-    chmodSync(dest, 0o600);
-    const state = toolState();
-    state.ghTokenHolders = (state.ghTokenHolders ?? 0) + 1;
+    writePrivateFile(join(dir, 'hosts.yml'), collectorHostsBody(token));
     return true;
   } catch {
-    removeQuietly(tmp);
+    removeQuietly(join(dir, 'hosts.yml'));
     return false;
   }
-}
-
-function releaseCollectorGhToken(workDir: string): void {
-  const state = toolState();
-  const holders = Math.max(0, (state.ghTokenHolders ?? 1) - 1);
-  state.ghTokenHolders = holders;
-  if (holders === 0) removeQuietly(join(workDir, 'gh', 'hosts.yml'));
 }
 
 /**
@@ -706,6 +703,7 @@ export function childEnvironment(
   env: ToolEnv = process.env,
   gitBinding: string | null = null,
   workDir: string | null = null,
+  ghConfigDir: string | null = null,
 ): Record<string, string | undefined> {
   const git = tools.git;
   const bound = tool !== 'git' && gitBinding ? [gitBinding] : [];
@@ -725,9 +723,10 @@ export function childEnvironment(
     ...(tool === 'gh'
       ? {
           // Always isolate: the stored login directory is never handed to collector gh, whether
-          // or not an environment token is set. A stored access token is written into the private
-          // gh directory by `command` after a --no-refresh read, never copied into GH_TOKEN.
-          GH_CONFIG_DIR: workDir ? join(workDir, 'gh') : undefined,
+          // or not an environment token is set. A stored access token is written into this
+          // invocation's private gh directory by `command` after a --no-refresh read, never
+          // copied into GH_TOKEN.
+          GH_CONFIG_DIR: ghConfigDir ?? (workDir ? join(workDir, 'gh') : undefined),
           ...(env.GH_TOKEN ? { GH_TOKEN: env.GH_TOKEN } : {}),
           ...(env.GITHUB_TOKEN ? { GITHUB_TOKEN: env.GITHUB_TOKEN } : {}),
         }
@@ -888,22 +887,31 @@ export const command: EffortCommand = async (tool, args, cwd) => {
     const work = tool === 'git' ? null : effortWorkDirectory();
     if (tool !== 'git' && !work)
       throw new Error(`${tool} is unavailable: no private working directory could be made`);
+    let collectorConfig: string | undefined;
     let heldStoredToken = false;
-    // No environment token: read the stored access token without refreshing, then run gh with
-    // that token in a private hosts.yml. The LAN service has no token, and dropping GitHub data
-    // would be a regression, but a poll must never rewrite the login or place the extracted
-    // token in the child environment.
-    if (tool === 'gh' && work && !environmentGhToken(process.env)) {
-      const stored = await storedGhAccessToken(binary, tools, process.env, binding, work);
-      if (stored) heldStoredToken = acquireCollectorGhToken(work, stored);
-    }
-    const env = childEnvironment(tool, tools, process.env, binding, work);
-    if (heldStoredToken) {
-      delete env.GH_TOKEN;
-      delete env.GITHUB_TOKEN;
-    }
-    const argv = tool === 'git' ? [...GIT_READ_ONLY_CONFIG, ...args] : args;
     try {
+      if (tool === 'gh' && work) collectorConfig = makeCollectorGhConfigDir(work);
+      // No environment token: read the stored access token without refreshing, then run gh with
+      // that token in a private hosts.yml. The LAN service has no token, and dropping GitHub data
+      // would be a regression, but a poll must never rewrite the login or place the extracted
+      // token in the child environment.
+      if (tool === 'gh' && work && collectorConfig && !environmentGhToken(process.env)) {
+        const stored = await storedGhAccessToken(binary, tools, process.env, binding, work);
+        if (stored) heldStoredToken = writeCollectorGhToken(collectorConfig, stored);
+      }
+      const env = childEnvironment(
+        tool,
+        tools,
+        process.env,
+        binding,
+        work,
+        collectorConfig ?? null,
+      );
+      if (heldStoredToken) {
+        delete env.GH_TOKEN;
+        delete env.GITHUB_TOKEN;
+      }
+      const argv = tool === 'git' ? [...GIT_READ_ONLY_CONFIG, ...args] : args;
       const { stdout } = await exec(binary, argv, {
         // nen and gh never start in a checkout: a Bun build loads its working directory's config
         // (a preload could run code). nen receives the checkout only as its absolute `--repo`.
@@ -915,7 +923,7 @@ export const command: EffortCommand = async (tool, args, cwd) => {
       });
       return stdout;
     } finally {
-      if (heldStoredToken && work) releaseCollectorGhToken(work);
+      if (collectorConfig) removeQuietly(collectorConfig);
     }
   } finally {
     const next = waiting.shift();

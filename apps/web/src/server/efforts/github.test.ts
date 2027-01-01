@@ -6,7 +6,7 @@ import {
   toGithubEffort,
   toRemoteBranch,
 } from './github';
-import type { EffortCommand } from './runtime';
+import { GH_STORED_LOGIN_UNSUPPORTED, type EffortCommand } from './runtime';
 
 const repo = { slug: 'example/watchman', family: 'almighty', defaultBranch: 'main' };
 const before = '2026-11-10T13:00:00.000Z';
@@ -240,5 +240,24 @@ describe('GitHub pagination', () => {
     expect(result.efforts.map(({ branch }) => branch)).toEqual(['ops/release']);
     expect(result.failures).toBe(0);
     expect(vi.mocked(run).mock.calls[1]?.[1].at(-1)).toContain('after:"page2"');
+  });
+
+  it('preserves the sanitized unsupported-cli diagnostic instead of reducing it to a terminal flag', async () => {
+    const run = vi.fn<EffortCommand>().mockRejectedValue(new Error(GH_STORED_LOGIN_UNSUPPORTED));
+    await expect(githubEfforts([repo], run, undefined, false)).rejects.toThrow(
+      GH_STORED_LOGIN_UNSUPPORTED,
+    );
+    await expect(githubBranches([repo], run)).rejects.toThrow(GH_STORED_LOGIN_UNSUPPORTED);
+  });
+
+  it('does not surface raw gh stderr when a collection command fails', async () => {
+    const leaked = ['ghp', 'leaked', 'collector', 'secret'].join('_');
+    const run = vi.fn<EffortCommand>().mockRejectedValue({
+      stderr: `HTTP 401 token=${leaked}`,
+      message: `failed with ${leaked}`,
+    });
+    const result = await githubEfforts([repo], run, undefined, false);
+    expect(result.failures).toBe(1);
+    expect(JSON.stringify(result)).not.toContain(leaked);
   });
 });

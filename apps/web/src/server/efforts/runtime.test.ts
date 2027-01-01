@@ -419,6 +419,7 @@ describe('stored gh access token', () => {
     stored: string,
     log: string,
     options: { help?: string; tokenStdout?: string; tokenStderr?: string; tokenExit?: number } = {},
+    marks: string = dir,
   ) => {
     const path = join(dir, 'gh-fixture');
     const helpFile = join(dir, 'help.txt');
@@ -437,6 +438,7 @@ describe('stored gh access token', () => {
       `#!/bin/sh
 stored=${JSON.stringify(stored)}
 log=${JSON.stringify(log)}
+marks=${JSON.stringify(marks)}
 if [ "$1" = auth ] && [ "$2" = token ]; then
   case " $* " in
     *" --help "*|*" -h "*)
@@ -463,13 +465,14 @@ fi
 if [ "$GH_CONFIG_DIR" = "$stored" ]; then
   printf mutated > "$stored/mutated"
 fi
-printf mutated > "$GH_CONFIG_DIR/collector-wrote"
+printf '%s' "$GH_CONFIG_DIR" > "$marks/config-dir"
+printf mutated > "$marks/collector-wrote"
 if [ -n "$GH_TOKEN" ] || [ -n "$GITHUB_TOKEN" ]; then
-  printf present > "$GH_CONFIG_DIR/token-present"
+  printf present > "$marks/token-present"
 elif [ -f "$GH_CONFIG_DIR/hosts.yml" ] && grep -q oauth_token "$GH_CONFIG_DIR/hosts.yml"; then
-  printf present > "$GH_CONFIG_DIR/token-present"
+  printf present > "$marks/token-present"
   if [ -n "$GH_TOKEN" ]; then
-    printf leaked > "$GH_CONFIG_DIR/env-token"
+    printf leaked > "$marks/env-token"
   fi
 fi
 printf '%s' '{"data":{}}'
@@ -563,21 +566,27 @@ printf '%s' '{"data":{}}'
     writeFileSync(join(stored, 'hosts.yml'), HOSTS);
     const before = readFileSync(join(stored, 'hosts.yml'));
     const log = join(scratch(), 'probe.json');
+    const marks = scratch();
     vi.stubEnv('HOME', home);
     vi.stubEnv('GH_CONFIG_DIR', stored);
     vi.stubEnv('GH_TOKEN', '');
     vi.stubEnv('GITHUB_TOKEN', '');
-    vi.stubEnv('WATCHMAN_GH_BIN', fakeGh(scratch(), stored, log));
+    vi.stubEnv('WATCHMAN_GH_BIN', fakeGh(scratch(), stored, log, {}, marks));
     resetEffortTools();
     await command('gh', QUERY, scratch());
     const work = effortWorkDirectory()!;
+    const configDir = readFileSync(join(marks, 'config-dir'), 'utf8');
     expect(readFileSync(join(stored, 'hosts.yml'))).toEqual(before);
     expect(readdirSync(stored)).toEqual(['hosts.yml']);
     expect(existsSync(join(stored, 'mutated'))).toBe(false);
     expect(existsSync(join(stored, 'exposed'))).toBe(false);
     expect(readdirSync(work).filter((name) => name.startsWith('gh-login-'))).toEqual([]);
-    expect(readFileSync(join(work, 'gh', 'collector-wrote'), 'utf8')).toBe('mutated');
-    expect(readFileSync(join(work, 'gh', 'token-present'), 'utf8')).toBe('present');
+    expect(configDir.startsWith(`${work}/gh-`)).toBe(true);
+    expect(configDir).not.toBe(join(work, 'gh'));
+    expect(existsSync(configDir)).toBe(false);
+    expect(readFileSync(join(marks, 'collector-wrote'), 'utf8')).toBe('mutated');
+    expect(readFileSync(join(marks, 'token-present'), 'utf8')).toBe('present');
+    expect(existsSync(join(marks, 'env-token'))).toBe(false);
   });
 
   it.each(['GH_TOKEN', 'GITHUB_TOKEN'] as const)(
@@ -587,19 +596,24 @@ printf '%s' '{"data":{}}'
       const stored = scratch();
       writeFileSync(join(stored, 'hosts.yml'), HOSTS);
       const log = join(scratch(), 'probe.json');
+      const marks = scratch();
       vi.stubEnv('HOME', home);
       vi.stubEnv('GH_CONFIG_DIR', stored);
       vi.stubEnv('GH_TOKEN', '');
       vi.stubEnv('GITHUB_TOKEN', '');
       vi.stubEnv(tokenKey, ['placeholder', 'env', 'token'].join('-'));
-      vi.stubEnv('WATCHMAN_GH_BIN', fakeGh(scratch(), stored, log));
+      vi.stubEnv('WATCHMAN_GH_BIN', fakeGh(scratch(), stored, log, {}, marks));
       resetEffortTools();
       await command('gh', QUERY, scratch());
+      const work = effortWorkDirectory()!;
+      const configDir = readFileSync(join(marks, 'config-dir'), 'utf8');
       expect(existsSync(log)).toBe(false);
       expect(readdirSync(stored)).toEqual(['hosts.yml']);
-      expect(readdirSync(join(effortWorkDirectory()!, 'gh')).sort()).toEqual(
-        ['collector-wrote', 'token-present'].sort(),
-      );
+      expect(configDir.startsWith(`${work}/gh-`)).toBe(true);
+      expect(existsSync(configDir)).toBe(false);
+      expect(readdirSync(join(work, 'gh'))).toEqual([]);
+      expect(readFileSync(join(marks, 'collector-wrote'), 'utf8')).toBe('mutated');
+      expect(readFileSync(join(marks, 'token-present'), 'utf8')).toBe('present');
     },
   );
 
@@ -804,6 +818,83 @@ resetEffortTools();
     expect(child.status).toBe(0);
     expect(diagnostic.includes('CHILD_PROCESS')).toBe(true);
     expect(diagnostic.includes(TOKEN)).toBe(false);
+    expect(readFileSync(join(stored, 'hosts.yml'), 'utf8')).toBe(HOSTS);
+    expect(readdirSync(stored)).toEqual(['hosts.yml']);
+  });
+
+  it('isolates concurrent collector invocations in private config directories and cleans them up', async () => {
+    const home = scratch();
+    const stored = scratch();
+    writeFileSync(join(stored, 'hosts.yml'), HOSTS);
+    const log = join(scratch(), 'concurrent.jsonl');
+    const barrier = scratch();
+    const ghDir = scratch();
+    const gh = join(ghDir, 'gh-fixture');
+    writeFileSync(
+      gh,
+      `#!/bin/sh
+stored=${JSON.stringify(stored)}
+log=${JSON.stringify(log)}
+barrier=${JSON.stringify(barrier)}
+if [ "$1" = auth ] && [ "$2" = token ]; then
+  case " $* " in
+    *" --help "*|*" -h "*)
+      printf '%s\\n' 'FLAGS' '      --no-refresh[=true|false]   Do not automatically refresh an expired token'
+      exit 0
+      ;;
+  esac
+  case " $* " in
+    *" --no-refresh "*) ;;
+    *) printf 'refresh-capable token read\\n' >&2; exit 1 ;;
+  esac
+  if [ ! -f "$GH_CONFIG_DIR/hosts.yml" ]; then
+    printf 'missing staged hosts.yml\\n' >&2
+    exit 1
+  fi
+  printf '%s\\n' ${JSON.stringify(TOKEN)}
+  exit 0
+fi
+node -e 'const fs=require("fs");const dir=process.argv[1];const log=process.argv[2];const barrier=process.argv[3];const token=process.argv[4];const d=fs.lstatSync(dir);const hostsPath=dir+"/hosts.yml";const h=fs.lstatSync(hostsPath);const hosts=fs.readFileSync(hostsPath,"utf8");fs.writeFileSync(barrier+"/"+process.pid, "ready");const start=Date.now();while(fs.readdirSync(barrier).length<2 && Date.now()-start<5000){Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20);}const again=fs.readFileSync(hostsPath,"utf8");fs.appendFileSync(log, JSON.stringify({dir,dirMode:d.mode&511,hostsMode:h.mode&511,hosts,stable:again===hosts,hasToken:hosts.includes(token)})+"\\n");' "$GH_CONFIG_DIR" "$log" "$barrier" ${JSON.stringify(TOKEN)}
+printf '%s' '{"data":{}}'
+`,
+    );
+    chmodSync(gh, 0o755);
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('GH_CONFIG_DIR', stored);
+    vi.stubEnv('GH_TOKEN', '');
+    vi.stubEnv('GITHUB_TOKEN', '');
+    vi.stubEnv('WATCHMAN_GH_BIN', gh);
+    resetEffortTools();
+    await Promise.all([command('gh', QUERY, scratch()), command('gh', QUERY, scratch())]);
+    const work = effortWorkDirectory()!;
+    const records = readFileSync(log, 'utf8')
+      .trim()
+      .split('\n')
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            dir: string;
+            dirMode: number;
+            hostsMode: number;
+            hosts: string;
+            stable: boolean;
+            hasToken: boolean;
+          },
+      );
+    expect(records).toHaveLength(2);
+    expect(records[0]?.dir).not.toBe(records[1]?.dir);
+    for (const record of records) {
+      expect(record.dir.startsWith(`${work}/gh-`)).toBe(true);
+      expect(record.dir).not.toBe(join(work, 'gh'));
+      expect(record.dirMode).toBe(0o700);
+      expect(record.hostsMode).toBe(0o600);
+      expect(record.hasToken).toBe(true);
+      expect(record.stable).toBe(true);
+      expect(record.hosts).toContain(TOKEN);
+      expect(existsSync(record.dir)).toBe(false);
+    }
+    expect(readdirSync(work).filter((name) => name.startsWith('gh-'))).toEqual([]);
+    expect(readdirSync(join(work, 'gh'))).toEqual([]);
     expect(readFileSync(join(stored, 'hosts.yml'), 'utf8')).toBe(HOSTS);
     expect(readdirSync(stored)).toEqual(['hosts.yml']);
   });

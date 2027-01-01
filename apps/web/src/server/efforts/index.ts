@@ -20,7 +20,7 @@ import {
   type Config,
   type RegisteredRepository,
 } from './registry';
-import { command, redactedText, type EffortCommand } from './runtime';
+import { command, GH_STORED_LOGIN_UNSUPPORTED, redactedText, type EffortCommand } from './runtime';
 import { privateSessions } from './sessions';
 
 const MINUTE = 60_000;
@@ -75,9 +75,12 @@ class SourceCache<T> {
     }
     const at = now.toISOString();
     const promise = load()
-      .catch(() => ({
+      .catch((error: unknown) => ({
         value: this.fallback,
-        failure: 'Source unavailable.',
+        failure:
+          error instanceof Error && error.message === GH_STORED_LOGIN_UNSUPPORTED
+            ? GH_STORED_LOGIN_UNSUPPORTED
+            : 'Source unavailable.',
         empty: true,
       }))
       .then(({ value, failure, empty }) => {

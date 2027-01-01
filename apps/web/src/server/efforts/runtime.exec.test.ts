@@ -1,4 +1,5 @@
 import {
+  existsSync,
   lstatSync,
   mkdtempSync,
   readdirSync,
@@ -17,6 +18,8 @@ interface Call {
   file: string;
   args: string[];
   options: { cwd?: string; env?: Record<string, string | undefined> };
+  hosts?: string;
+  configMode?: number;
 }
 
 // Every child start is captured instead of run, so the exact cwd, argv and env can be checked.
@@ -29,7 +32,18 @@ vi.mock('node:child_process', async (importOriginal) => ({
     options: Call['options'],
     callback: (error: Error | null, result: { stdout: string; stderr: string }) => void,
   ) => {
-    calls.push({ file, args, options });
+    const configDir = options.env?.GH_CONFIG_DIR;
+    let hosts: string | undefined;
+    let configMode: number | undefined;
+    if (configDir) {
+      try {
+        configMode = lstatSync(configDir).mode & 0o777;
+        hosts = readFileSync(join(configDir, 'hosts.yml'), 'utf8');
+      } catch {
+        // Collector config may be empty, or the extraction staging copy is inspected separately.
+      }
+    }
+    calls.push({ file, args, options, hosts, configMode });
     if (args[0] === 'auth' && args[1] === 'token') {
       if (args.includes('--help')) {
         callback(null, {
@@ -148,9 +162,13 @@ describe('collector child processes', () => {
     const work = effortWorkDirectory()!;
     expect(call?.options.cwd).toBe(work);
     // The stored login's directory is never handed to gh, so it cannot be refreshed or saved.
-    expect(call?.options.env?.GH_CONFIG_DIR).toBe(join(work, 'gh'));
+    expect(call?.options.env?.GH_CONFIG_DIR?.startsWith(`${work}/gh-`)).toBe(true);
+    expect(call?.options.env?.GH_CONFIG_DIR).not.toBe(join(work, 'gh'));
     expect(call?.options.env?.GH_CONFIG_DIR).not.toBe(stored);
     expect(call?.options.env?.GH_TOKEN).toBe(token);
+    expect(call?.configMode).toBe(0o700);
+    expect(call?.hosts).toBeUndefined();
+    expect(existsSync(call!.options.env!.GH_CONFIG_DIR!)).toBe(false);
     expect(readdirSync(join(work, 'gh'))).toEqual([]);
   });
 
@@ -171,14 +189,18 @@ describe('collector child processes', () => {
     expect(extract?.args).toEqual(['auth', 'token', '--hostname', 'github.com', '--no-refresh']);
     expect(extract?.options.env?.GH_CONFIG_DIR).not.toBe(stored);
     expect(extract?.options.env?.GH_TOKEN).toBeUndefined();
-    expect(collect?.options.env?.GH_CONFIG_DIR).toBe(join(work, 'gh'));
+    expect(collect?.options.env?.GH_CONFIG_DIR?.startsWith(`${work}/gh-`)).toBe(true);
+    expect(collect?.options.env?.GH_CONFIG_DIR).not.toBe(join(work, 'gh'));
     expect(collect?.options.env?.GH_CONFIG_DIR).not.toBe(stored);
     expect(collect?.options.env?.GH_TOKEN).toBeUndefined();
     expect(JSON.stringify(collect?.options.env ?? {})).not.toContain('fixture-stored-token');
+    expect(collect?.hosts).toBe('github.com:\n    oauth_token: "fixture-stored-token"\n');
+    expect(collect?.configMode).toBe(0o700);
     expect(collect?.options.cwd).toBe(work);
     expect(readFileSync(join(stored, 'hosts.yml'), 'utf8')).toBe(hosts);
     expect(readdirSync(stored)).toEqual(['hosts.yml']);
     expect(readdirSync(work).filter((name) => name.startsWith('gh-login-'))).toEqual([]);
+    expect(existsSync(collect!.options.env!.GH_CONFIG_DIR!)).toBe(false);
     expect(readdirSync(join(work, 'gh'))).toEqual([]);
   });
 
@@ -191,8 +213,11 @@ describe('collector child processes', () => {
     const [call] = calls;
     expect(calls).toHaveLength(1);
     expect(call?.args[0]).toBe('api');
-    expect(call?.options.env?.GH_CONFIG_DIR).toBe(join(effortWorkDirectory()!, 'gh'));
+    const work = effortWorkDirectory()!;
+    expect(call?.options.env?.GH_CONFIG_DIR?.startsWith(`${work}/gh-`)).toBe(true);
+    expect(call?.options.env?.GH_CONFIG_DIR).not.toBe(join(work, 'gh'));
     expect(call?.options.env?.GH_CONFIG_DIR).not.toBe(stored);
-    expect(call?.options.cwd).toBe(effortWorkDirectory());
+    expect(call?.options.cwd).toBe(work);
+    expect(existsSync(call!.options.env!.GH_CONFIG_DIR!)).toBe(false);
   });
 });

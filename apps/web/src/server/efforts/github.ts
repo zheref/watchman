@@ -249,10 +249,12 @@ async function loadPages<T>(query: string, run: EffortCommand): Promise<QueryRes
         stderr?: string;
         message?: string;
       };
+      // Only the allowlisted upgrade diagnostic is preserved. Raw gh stderr can hold secrets
+      // and must never become a source-health message.
+      if (message === GH_STORED_LOGIN_UNSUPPORTED) throw new Error(GH_STORED_LOGIN_UNSUPPORTED);
       return {
         terminal:
           code === 'ENOENT' ||
-          message === GH_STORED_LOGIN_UNSUPPORTED ||
           /HTTP (?:401|403|404|429)\b|gh auth login|rate limit/i.test(stderr ?? ''),
       };
     }

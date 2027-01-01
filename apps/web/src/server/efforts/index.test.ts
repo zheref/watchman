@@ -1,3 +1,12 @@
+import { execFileSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,7 +18,12 @@ import { managedWorktreeContainer } from './managedWorktree';
 import { combineEfforts, createEffortReader, staleHours } from './index';
 import { manifestEffort, phaseEffort } from './local';
 import { readConfig } from './registry';
-import type { EffortCommand } from './runtime';
+import {
+  command,
+  GH_STORED_LOGIN_UNSUPPORTED,
+  resetEffortTools,
+  type EffortCommand,
+} from './runtime';
 
 const at = '2026-12-09T14:00:00.000Z';
 const old = '2026-10-10T12:00:00.000Z';
@@ -452,6 +466,77 @@ describe('effort reader cache', () => {
       expect((await reader.snapshot()).refreshing).toBeUndefined();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('carries the sanitized unsupported-gh upgrade diagnostic in GitHub source health', async () => {
+    const dirs: string[] = [];
+    const scratch = () => {
+      const dir = realpathSync(mkdtempSync(join(tmpdir(), 'effort-old-gh-')));
+      dirs.push(dir);
+      return dir;
+    };
+    const home = scratch();
+    const stored = scratch();
+    const checkout = scratch();
+    const marks = scratch();
+    const token = ['fixture', 'stored', 'login'].join('-');
+    writeFileSync(join(stored, 'hosts.yml'), `github.com:\n    oauth_token: ${token}\n`);
+    execFileSync('git', ['init'], { cwd: checkout });
+    execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:example/watchman.git'], {
+      cwd: checkout,
+    });
+    const gh = join(scratch(), 'gh-fixture');
+    writeFileSync(
+      gh,
+      `#!/bin/sh
+marks=${JSON.stringify(marks)}
+if [ "$1" = auth ] && [ "$2" = token ]; then
+  case " $* " in
+    *" --help "*|*" -h "*)
+      printf '%s\\n' 'FLAGS' '  -h, --hostname string   The hostname of the GitHub instance authenticated with'
+      exit 0
+      ;;
+  esac
+  printf extracted > "$marks/extracted"
+  printf 'unknown flag: --no-refresh leaked=%s\\n' ${JSON.stringify(token)} >&2
+  exit 1
+fi
+printf api > "$marks/api"
+printf 'raw stderr token=%s\\n' ${JSON.stringify(token)} >&2
+exit 1
+`,
+    );
+    chmodSync(gh, 0o755);
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('GH_CONFIG_DIR', stored);
+    vi.stubEnv('GH_TOKEN', '');
+    vi.stubEnv('GITHUB_TOKEN', '');
+    vi.stubEnv('WATCHMAN_GH_BIN', gh);
+    resetEffortTools();
+    try {
+      const reader = createEffortReader(
+        command,
+        { ...config, root: checkout, home },
+        () => new Date(at),
+      );
+      const snapshot = await reader.snapshot();
+      const githubHealth = snapshot.health.filter(({ source }) => source.startsWith('GitHub'));
+      expect(githubHealth.length).toBeGreaterThan(0);
+      expect(githubHealth.some(({ message }) => message === GH_STORED_LOGIN_UNSUPPORTED)).toBe(
+        true,
+      );
+      expect(githubHealth.every(({ message }) => !message || !message.includes(token))).toBe(true);
+      expect(JSON.stringify(snapshot.health)).not.toContain(token);
+      expect(JSON.stringify(snapshot.health)).not.toContain('unknown flag');
+      expect(JSON.stringify(snapshot.health)).not.toContain('raw stderr');
+      expect(existsSync(join(marks, 'extracted'))).toBe(false);
+      expect(existsSync(join(marks, 'api'))).toBe(false);
+      expect(readdirSync(stored)).toEqual(['hosts.yml']);
+    } finally {
+      vi.unstubAllEnvs();
+      resetEffortTools();
+      for (const dir of dirs) await rm(dir, { recursive: true, force: true });
     }
   });
 });
