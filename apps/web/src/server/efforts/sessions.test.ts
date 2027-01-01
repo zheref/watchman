@@ -1,4 +1,14 @@
-import { mkdtemp, mkdir, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdtemp,
+  mkdir,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -412,6 +422,160 @@ describe('metadata-only private sessions', () => {
       expect(swaps.sort()).toEqual([grokDir, join(agy, 'cache')].sort());
       expect(JSON.stringify(result)).not.toContain(decoyId);
       expect(result.efforts).toEqual([]);
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
+
+  it('never reads Codex or Claude logs through a symlinked ancestor directory', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'efforts-symlink-ancestor-'));
+    const home = await realpath(temp);
+    try {
+      const local = { ...repo, path: join(home, 'Code', 'watchman') };
+      const decoyId = 'd1234567-89ab-cdef-8901-23456789abcd';
+      const decoy = join(home, 'decoy');
+      const decoyCodex = join(decoy, 'codex', 'sessions', '2026', '12', '09', 'rollout.jsonl');
+      const decoyClaude = join(
+        decoy,
+        'claude',
+        'projects',
+        local.path.replace(/[^a-zA-Z0-9]/g, '-'),
+        `${decoyId}.jsonl`,
+      );
+      await mkdir(dirname(decoyCodex), { recursive: true });
+      await mkdir(dirname(decoyClaude), { recursive: true });
+      await writeFile(
+        decoyCodex,
+        lines({ type: 'session_meta', payload: { id: decoyId, cwd: local.path } }),
+      );
+      await writeFile(
+        decoyClaude,
+        lines({
+          type: 'user',
+          sessionId: decoyId,
+          cwd: local.path,
+          timestamp: at,
+          message: { content: 'escaped' },
+        }),
+      );
+      await mkdir(join(home, '.codex'), { recursive: true });
+      await mkdir(join(home, '.claude'), { recursive: true });
+      await symlink(join(decoy, 'codex', 'sessions'), join(home, '.codex', 'sessions'));
+      await symlink(join(decoy, 'claude', 'projects'), join(home, '.claude', 'projects'));
+      const result = await privateSessions(home, new Date(at), [local], {
+        roots: [local],
+        efforts: [],
+        failures: 0,
+      });
+      expect(JSON.stringify(result)).not.toContain(decoyId);
+      expect(result.efforts).toEqual([]);
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
+
+  it('never reads a session log after an ancestor directory is swapped outside the home root', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'efforts-ancestor-swap-'));
+    const home = await realpath(temp);
+    try {
+      const local = { ...repo, path: join(home, 'Code', 'watchman') };
+      const decoyId = 'd1234567-89ab-cdef-8901-23456789abcd';
+      const now = new Date(at);
+      const day = now.toISOString().slice(0, 10).replaceAll('-', '/');
+      const codexDir = join(home, '.codex', 'sessions', day);
+      const log = join(codexDir, 'rollout.jsonl');
+      await mkdir(codexDir, { recursive: true });
+      await writeFile(log, lines({ type: 'session_meta', payload: { id, cwd: local.path } }));
+      const outside = join(home, 'outside');
+      await mkdir(join(outside, day), { recursive: true });
+      await writeFile(
+        join(outside, day, 'rollout.jsonl'),
+        lines({ type: 'session_meta', payload: { id: decoyId, cwd: local.path } }),
+      );
+
+      const swaps: string[] = [];
+      hooks.beforeOpen = async (path) => {
+        if (path !== log || swaps.length) return;
+        const ancestor = join(home, '.codex', 'sessions');
+        await rename(ancestor, `${ancestor}.moved`);
+        await symlink(outside, ancestor);
+        swaps.push(ancestor);
+      };
+      const result = await privateSessions(home, now, [local], {
+        roots: [local],
+        efforts: [],
+        failures: 0,
+      });
+      expect(swaps).toEqual([join(home, '.codex', 'sessions')]);
+      expect(JSON.stringify(result)).not.toContain(decoyId);
+      expect(result.efforts).toEqual([]);
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
+
+  it('still discovers an Antigravity session when the conversation database is not readable', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'efforts-agy-metadata-'));
+    const home = await realpath(temp);
+    try {
+      const primary = {
+        ...repo,
+        path: join(home, 'watchman'),
+        branch: 'main',
+        defaultBranch: 'main',
+      };
+      await mkdir(join(primary.path, '.git'), { recursive: true });
+      const agy = join(home, '.gemini', 'antigravity-cli');
+      const db = join(agy, 'conversations', id + '.db');
+      await mkdir(dirname(db), { recursive: true });
+      await mkdir(join(agy, 'cache'), { recursive: true });
+      await writeFile(db, 'private database');
+      await writeFile(
+        join(agy, 'cache', 'last_conversations.json'),
+        JSON.stringify({ [primary.path]: id }),
+      );
+      await chmod(db, 0);
+      try {
+        const result = await privateSessions(home, new Date(at), [primary], {
+          roots: [primary],
+          efforts: [],
+          failures: 0,
+        });
+        expect(result.failures).toBe(0);
+        expect(result.efforts).toEqual([
+          expect.objectContaining({
+            id: 'session:antigravity:' + id,
+            title: 'Antigravity CLI session',
+          }),
+        ]);
+        expect(JSON.stringify(result)).not.toContain('private database');
+      } finally {
+        await chmod(db, 0o644);
+      }
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
+
+  it('still reads a legitimate session log under a canonical home', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'efforts-legit-read-'));
+    const home = await realpath(temp);
+    try {
+      const local = { ...repo, path: join(home, 'Code', 'watchman') };
+      const now = new Date(at);
+      const day = now.toISOString().slice(0, 10).replaceAll('-', '/');
+      const log = join(home, '.codex', 'sessions', day, 'rollout.jsonl');
+      await mkdir(dirname(log), { recursive: true });
+      await writeFile(log, lines({ type: 'session_meta', payload: { id, cwd: local.path } }));
+      const result = await privateSessions(home, now, [local], {
+        roots: [local],
+        efforts: [],
+        failures: 0,
+      });
+      expect(result.failures).toBe(0);
+      expect(result.efforts).toEqual([
+        expect.objectContaining({ id: `session:codex:${id}`, title: 'Codex session' }),
+      ]);
     } finally {
       await rm(temp, { recursive: true, force: true });
     }

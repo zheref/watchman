@@ -1,16 +1,17 @@
 import 'server-only';
 
-import { lstat, realpath } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join } from 'node:path';
+import { realpath } from 'node:fs/promises';
+import { basename, isAbsolute, join } from 'node:path';
 import type { Effort, EffortStatus } from '@/lib/efforts';
 import {
   below,
   boundedText,
-  directory,
+  directFile,
   effortLevel,
   inBatches,
   modelName,
   object,
+  openDirectDirectory,
   timestamp,
 } from './runtime';
 import { repoSlug, type RegisteredRepository } from './registry';
@@ -90,26 +91,6 @@ function sessionCheckout(
   };
 }
 
-async function directDirectory(path: string): Promise<boolean> {
-  try {
-    return (await realpath(path)) === path && (await lstat(path)).isDirectory();
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-    throw error;
-  }
-}
-
-async function directFile(path: string) {
-  if (!(await directDirectory(dirname(path)))) return undefined;
-  try {
-    const info = await lstat(path);
-    return info.isFile() ? info : undefined;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw error;
-  }
-}
-
 async function sessionCheckouts(git: LocalGit): Promise<NonNullable<SessionContext['checkouts']>> {
   const worktrees = new Map(
     git.efforts.flatMap((effort) =>
@@ -118,20 +99,26 @@ async function sessionCheckouts(git: LocalGit): Promise<NonNullable<SessionConte
   );
   const entries = await inBatches(git.roots, 8, async ({ path, branch }) => {
     try {
-      if (!(await directDirectory(path))) return [];
-      const marker = await lstat(join(path, '.git'));
-      if (marker.birthtimeMs <= 0 || (!marker.isFile() && !marker.isDirectory())) return [];
-      const tree = worktrees.get(path);
-      return [
-        [
-          path,
-          {
-            worktreeId: tree?.defaultBranch ? undefined : tree?.id,
-            branch: branch ?? tree?.branch,
-            createdAt: marker.birthtime.toISOString(),
-          },
-        ] as const,
-      ];
+      const directory = await openDirectDirectory(path);
+      if (!directory) return [];
+      try {
+        const marker = await directory.lstat('.git');
+        if (!marker || marker.birthtimeMs <= 0 || (!marker.isFile() && !marker.isDirectory()))
+          return [];
+        const tree = worktrees.get(path);
+        return [
+          [
+            path,
+            {
+              worktreeId: tree?.defaultBranch ? undefined : tree?.id,
+              branch: branch ?? tree?.branch,
+              createdAt: marker.birthtime.toISOString(),
+            },
+          ] as const,
+        ];
+      } finally {
+        await directory.close();
+      }
     } catch {
       return [];
     }
@@ -231,35 +218,40 @@ export function parseSession(
 }
 
 async function filesAt(path: string, surface: LogSurface, archived = false) {
-  if (!(await directDirectory(path))) return [];
-  const entries = await directory(path);
-  const candidates = entries.filter((entry) => entry.isFile() && entry.name.endsWith('.jsonl'));
-  const limited =
-    surface === 'codex'
-      ? candidates.sort((a, b) => b.name.localeCompare(a.name)).slice(0, MAX_FILES)
-      : candidates;
-  const files = await inBatches(limited, 16, async (entry): Promise<SessionFile | null> => {
-    const candidate = join(path, entry.name);
-    try {
-      const info = await lstat(candidate);
-      return info.isFile()
-        ? {
-            path: candidate,
-            surface,
-            archived,
-            mtime: info.mtime.toISOString(),
-            birthtime:
-              info.size > MAX_BYTES && info.birthtimeMs > 0
-                ? info.birthtime.toISOString()
-                : undefined,
-          }
-        : null;
-    } catch {
-      // A session may be rotated between listing and statting.
-      return null;
-    }
-  });
-  return files.filter((file): file is SessionFile => !!file);
+  const directory = await openDirectDirectory(path);
+  if (!directory) return [];
+  try {
+    const entries = await directory.readdir();
+    const candidates = entries.filter((entry) => entry.isFile() && entry.name.endsWith('.jsonl'));
+    const limited =
+      surface === 'codex'
+        ? candidates.sort((a, b) => b.name.localeCompare(a.name)).slice(0, MAX_FILES)
+        : candidates;
+    const files = await inBatches(limited, 16, async (entry): Promise<SessionFile | null> => {
+      const candidate = join(path, entry.name);
+      try {
+        const info = await directory.lstat(entry.name);
+        return info?.isFile()
+          ? {
+              path: candidate,
+              surface,
+              archived,
+              mtime: info.mtime.toISOString(),
+              birthtime:
+                info.size > MAX_BYTES && info.birthtimeMs > 0
+                  ? info.birthtime.toISOString()
+                  : undefined,
+            }
+          : null;
+      } catch {
+        // A session may be rotated between listing and statting.
+        return null;
+      }
+    });
+    return files.filter((file): file is SessionFile => !!file);
+  } finally {
+    await directory.close();
+  }
 }
 
 async function codexSessions(home: string, now: Date) {
@@ -349,7 +341,7 @@ async function grokSessions(home: string, context: SessionContext): Promise<Effo
     const activity = new Map<string, { first: string; last: string }>();
     const info = await directFile(history);
     if (!info) return [];
-    // Re-vetted after the open, as for Codex and Claude logs: a swapped directory is never read.
+    // The open is bound to this canonical path, so a swapped ancestor is never read through.
     const text = await boundedText(history, MAX_BYTES, true, () => directFile(history));
     for (const row of records(text)) {
       const at = timestamp(row.timestamp);
@@ -438,7 +430,7 @@ export async function privateSessions(
   const sessions = await inBatches(files, 8, async (file) => {
     try {
       if (!(await directFile(file.path))) return null;
-      // Re-vetted after the open, so a directory swapped in between is never read through.
+      // The open is bound to this canonical path, so a swapped ancestor is never read through.
       const log = await boundedText(file.path, MAX_BYTES, true, () => directFile(file.path));
       return parseSession(file, log, context);
     } catch {
