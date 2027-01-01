@@ -1,18 +1,17 @@
 import 'server-only';
 
-import { lstat, realpath } from 'node:fs/promises';
+import { realpath } from 'node:fs/promises';
 import { basename, isAbsolute, join } from 'node:path';
 import type { Effort, EffortStatus } from '@/lib/efforts';
 import {
   below,
   boundedText,
-  directDirectory,
   directFile,
-  directory,
   effortLevel,
   inBatches,
   modelName,
   object,
+  openDirectDirectory,
   timestamp,
 } from './runtime';
 import { repoSlug, type RegisteredRepository } from './registry';
@@ -100,20 +99,26 @@ async function sessionCheckouts(git: LocalGit): Promise<NonNullable<SessionConte
   );
   const entries = await inBatches(git.roots, 8, async ({ path, branch }) => {
     try {
-      if (!(await directDirectory(path))) return [];
-      const marker = await lstat(join(path, '.git'));
-      if (marker.birthtimeMs <= 0 || (!marker.isFile() && !marker.isDirectory())) return [];
-      const tree = worktrees.get(path);
-      return [
-        [
-          path,
-          {
-            worktreeId: tree?.defaultBranch ? undefined : tree?.id,
-            branch: branch ?? tree?.branch,
-            createdAt: marker.birthtime.toISOString(),
-          },
-        ] as const,
-      ];
+      const directory = await openDirectDirectory(path);
+      if (!directory) return [];
+      try {
+        const marker = await directory.lstat('.git');
+        if (!marker || marker.birthtimeMs <= 0 || (!marker.isFile() && !marker.isDirectory()))
+          return [];
+        const tree = worktrees.get(path);
+        return [
+          [
+            path,
+            {
+              worktreeId: tree?.defaultBranch ? undefined : tree?.id,
+              branch: branch ?? tree?.branch,
+              createdAt: marker.birthtime.toISOString(),
+            },
+          ] as const,
+        ];
+      } finally {
+        await directory.close();
+      }
     } catch {
       return [];
     }
@@ -213,35 +218,40 @@ export function parseSession(
 }
 
 async function filesAt(path: string, surface: LogSurface, archived = false) {
-  if (!(await directDirectory(path))) return [];
-  const entries = await directory(path);
-  const candidates = entries.filter((entry) => entry.isFile() && entry.name.endsWith('.jsonl'));
-  const limited =
-    surface === 'codex'
-      ? candidates.sort((a, b) => b.name.localeCompare(a.name)).slice(0, MAX_FILES)
-      : candidates;
-  const files = await inBatches(limited, 16, async (entry): Promise<SessionFile | null> => {
-    const candidate = join(path, entry.name);
-    try {
-      const info = await lstat(candidate);
-      return info.isFile()
-        ? {
-            path: candidate,
-            surface,
-            archived,
-            mtime: info.mtime.toISOString(),
-            birthtime:
-              info.size > MAX_BYTES && info.birthtimeMs > 0
-                ? info.birthtime.toISOString()
-                : undefined,
-          }
-        : null;
-    } catch {
-      // A session may be rotated between listing and statting.
-      return null;
-    }
-  });
-  return files.filter((file): file is SessionFile => !!file);
+  const directory = await openDirectDirectory(path);
+  if (!directory) return [];
+  try {
+    const entries = await directory.readdir();
+    const candidates = entries.filter((entry) => entry.isFile() && entry.name.endsWith('.jsonl'));
+    const limited =
+      surface === 'codex'
+        ? candidates.sort((a, b) => b.name.localeCompare(a.name)).slice(0, MAX_FILES)
+        : candidates;
+    const files = await inBatches(limited, 16, async (entry): Promise<SessionFile | null> => {
+      const candidate = join(path, entry.name);
+      try {
+        const info = await directory.lstat(entry.name);
+        return info?.isFile()
+          ? {
+              path: candidate,
+              surface,
+              archived,
+              mtime: info.mtime.toISOString(),
+              birthtime:
+                info.size > MAX_BYTES && info.birthtimeMs > 0
+                  ? info.birthtime.toISOString()
+                  : undefined,
+            }
+          : null;
+      } catch {
+        // A session may be rotated between listing and statting.
+        return null;
+      }
+    });
+    return files.filter((file): file is SessionFile => !!file);
+  } finally {
+    await directory.close();
+  }
 }
 
 async function codexSessions(home: string, now: Date) {

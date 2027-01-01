@@ -10,6 +10,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,6 +22,8 @@ import {
   boundedText,
   directDirectory,
   directFile,
+  openDirectDirectory,
+  resetDirectPathState,
   childEnvironment,
   command,
   effortGitBinding,
@@ -38,7 +41,7 @@ import {
 } from './runtime';
 
 // node:fs named exports are not configurable in ESM, so the failure modes are injected here.
-const fsFail = vi.hoisted(() => ({ mkdir: false, rm: false }));
+const fsFail = vi.hoisted(() => ({ mkdir: false, rm: false, probeEmfile: false }));
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
   return {
@@ -53,6 +56,11 @@ vi.mock('node:fs', async (importOriginal) => {
         throw Object.assign(new Error('work directory could not be removed'), { code: 'EPERM' });
       return actual.rmSync(...args);
     }) as typeof actual.rmSync,
+    openSync: ((...args: Parameters<typeof actual.openSync>) => {
+      if (fsFail.probeEmfile && args[0] === '/var')
+        throw Object.assign(new Error('too many open files'), { code: 'EMFILE' });
+      return actual.openSync(...args);
+    }) as typeof actual.openSync,
   };
 });
 
@@ -803,4 +811,126 @@ describe('direct reads that refuse a swapped or escaping ancestor', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('keeps directory listing and child metadata on the verified inode after an ancestor swap', async () => {
+    const dir = scratch();
+    try {
+      const nested = join(dir, 'home', 'sessions');
+      mkdirSync(nested, { recursive: true });
+      writeFileSync(join(nested, 'session.jsonl'), '{"ok":true}\n');
+      const outside = join(dir, 'outside');
+      mkdirSync(outside);
+      writeFileSync(join(outside, 'decoy.jsonl'), '{"escaped":true}\n');
+      const opened = await openDirectDirectory(nested);
+      expect(opened).toBeTruthy();
+      try {
+        renameSync(nested, `${nested}.moved`);
+        symlinkSync(outside, nested);
+        const names = (await opened!.readdir()).map((entry) => entry.name).sort();
+        expect(names).toEqual(['session.jsonl']);
+        expect(names).not.toContain('decoy.jsonl');
+        expect(await opened!.lstat('session.jsonl')).toMatchObject({ size: 12 });
+        expect(await opened!.lstat('decoy.jsonl')).toBeUndefined();
+        expect(await directDirectory(nested)).toBe(false);
+        expect(await directFile(join(nested, 'session.jsonl'))).toBeUndefined();
+      } finally {
+        await opened!.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('never returns decoy bytes while an ancestor is swapped concurrently with the read', async () => {
+    const dir = scratch();
+    const sessions = join(dir, 'home', 'sessions');
+    const moved = `${sessions}.moved`;
+    const outside = join(dir, 'outside');
+    const log = join(sessions, 'session.jsonl');
+    const restore = () => {
+      try {
+        unlinkSync(sessions);
+      } catch {
+        /* the pathname may already be the real directory */
+      }
+      try {
+        renameSync(moved, sessions);
+      } catch {
+        /* the swap may not have landed */
+      }
+    };
+    try {
+      mkdirSync(sessions, { recursive: true });
+      writeFileSync(log, '{"ok":true}\n');
+      mkdirSync(outside);
+      writeFileSync(join(outside, 'session.jsonl'), '{"escaped":true}\n');
+      let racing = true;
+      const racer = (async () => {
+        while (racing) {
+          try {
+            renameSync(sessions, moved);
+            symlinkSync(outside, sessions);
+          } catch {
+            restore();
+          }
+          await new Promise((resolve) => setImmediate(resolve));
+          restore();
+          await new Promise((resolve) => setImmediate(resolve));
+        }
+      })();
+      try {
+        for (let attempt = 0; attempt < 40; attempt += 1) {
+          const text = await boundedText(log, 1024, true);
+          expect(text === '' || text === '{"ok":true}\n').toBe(true);
+          expect(text).not.toContain('escaped');
+        }
+      } finally {
+        racing = false;
+        await racer;
+        restore();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('still stats a direct file that is not readable', async () => {
+    const dir = scratch();
+    try {
+      const nested = join(dir, 'conversations');
+      mkdirSync(nested);
+      const db = join(nested, 'session.db');
+      writeFileSync(db, 'private database');
+      chmodSync(db, 0);
+      try {
+        expect(await directFile(db)).toMatchObject({ size: 16 });
+      } finally {
+        chmodSync(db, 0o644);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform !== 'darwin')(
+    'retries the Darwin ancestor probe after a transient EMFILE instead of disabling verified reads',
+    async () => {
+      const dir = scratch();
+      try {
+        const log = join(dir, 'session.jsonl');
+        writeFileSync(log, '{"ok":true}\n');
+        resetDirectPathState();
+        fsFail.probeEmfile = true;
+        await expect(directFile(log)).rejects.toMatchObject({ code: 'EMFILE' });
+        await expect(boundedText(log, 1024, true)).rejects.toMatchObject({ code: 'EMFILE' });
+        fsFail.probeEmfile = false;
+        expect(await directFile(log)).toMatchObject({ size: 12 });
+        expect(await boundedText(log, 1024, true)).toBe('{"ok":true}\n');
+      } finally {
+        fsFail.probeEmfile = false;
+        resetDirectPathState();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });

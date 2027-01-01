@@ -1,4 +1,14 @@
-import { mkdtemp, mkdir, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdtemp,
+  mkdir,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -499,6 +509,49 @@ describe('metadata-only private sessions', () => {
       expect(swaps).toEqual([join(home, '.codex', 'sessions')]);
       expect(JSON.stringify(result)).not.toContain(decoyId);
       expect(result.efforts).toEqual([]);
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
+
+  it('still discovers an Antigravity session when the conversation database is not readable', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'efforts-agy-metadata-'));
+    const home = await realpath(temp);
+    try {
+      const primary = {
+        ...repo,
+        path: join(home, 'watchman'),
+        branch: 'main',
+        defaultBranch: 'main',
+      };
+      await mkdir(join(primary.path, '.git'), { recursive: true });
+      const agy = join(home, '.gemini', 'antigravity-cli');
+      const db = join(agy, 'conversations', id + '.db');
+      await mkdir(dirname(db), { recursive: true });
+      await mkdir(join(agy, 'cache'), { recursive: true });
+      await writeFile(db, 'private database');
+      await writeFile(
+        join(agy, 'cache', 'last_conversations.json'),
+        JSON.stringify({ [primary.path]: id }),
+      );
+      await chmod(db, 0);
+      try {
+        const result = await privateSessions(home, new Date(at), [primary], {
+          roots: [primary],
+          efforts: [],
+          failures: 0,
+        });
+        expect(result.failures).toBe(0);
+        expect(result.efforts).toEqual([
+          expect.objectContaining({
+            id: 'session:antigravity:' + id,
+            title: 'Antigravity CLI session',
+          }),
+        ]);
+        expect(JSON.stringify(result)).not.toContain('private database');
+      } finally {
+        await chmod(db, 0o644);
+      }
     } finally {
       await rm(temp, { recursive: true, force: true });
     }
