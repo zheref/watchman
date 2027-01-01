@@ -230,7 +230,12 @@ test('opens and traverses the menu over a text field using the keyboard', async 
   await expect(menu).toBeHidden();
 });
 
-test('dragging over the same text reopens Copy after Escape', async ({ page }) => {
+test('dragging over the same text reopens Copy after Escape', async ({ page, browserName }) => {
+  // Known Linux Chromium bug: https://github.com/zheref/watchman/issues/40
+  test.fixme(
+    process.platform === 'linux' && browserName === 'chromium',
+    'Copy does not reopen after Escape when re-dragging the same text on Linux Chromium',
+  );
   await page.goto('/efforts');
   await expect(page.getByTestId('live-effort-status')).toContainText('Efforts collected');
   const heading = page.getByRole('heading', { name: 'efforts', level: 1 });
