@@ -55,7 +55,7 @@ describe('watchman-mcp over stdio, synthetic fixture', () => {
     expect(client.getServerVersion()).toMatchObject({ name: 'watchman' });
   });
 
-  it('lists exactly the four read-only tools', async () => {
+  it('lists exactly the five read-only tools', async () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([...TOOL_NAMES].sort());
     for (const tool of tools) {
@@ -99,6 +99,31 @@ describe('watchman-mcp over stdio, synthetic fixture', () => {
       });
     },
   );
+
+  it('returns watchman_summary headlines, optionally narrowed by project', async () => {
+    const { structured, text } = await call(client, 'watchman_summary');
+    expect(text).toBe(JSON.stringify(structured));
+    expect(structured).toMatchObject({
+      synthetic: true,
+      attention: { state: 'value', waiting: expect.any(Number) },
+      flow: {
+        state: 'value',
+        done_this_week: expect.any(Number),
+        open_prs: expect.any(Number),
+        stale_count: expect.any(Number),
+      },
+      spend: { state: 'value' },
+      metrics: { state: 'no_data' },
+    });
+    const alpha = (await call(client, 'watchman_summary', { project: 'project alpha' })).structured;
+    expect(alpha.filter).toEqual({ project: 'project alpha' });
+    expect(alpha.spend).toMatchObject({
+      state: 'no_data',
+      reason: expect.stringMatching(/per provider/),
+    });
+    expect(alpha.attention).toMatchObject({ state: 'value' });
+    expect(alpha.flow).toMatchObject({ state: 'value' });
+  });
 
   it('narrows get_attention by project and by time', async () => {
     const all = (await call(client, 'get_attention', { limit: 50 })).structured;
@@ -175,6 +200,37 @@ describe('watchman-mcp over stdio, snapshot directory', () => {
     expect(metrics.projects[0]!.metrics.some((m) => m.state === 'value')).toBe(true);
     expect(metrics.projects[0]!.metrics.some((m) => m.state === 'no_data')).toBe(true);
   });
+});
+
+describe('watchman-mcp over stdio, unreadable or empty snapshot directory', () => {
+  it.each([
+    ['unreadable', '/nonexistent-watchman-mcp-summary-dir'],
+    ['empty', 'empty'],
+  ] as const)(
+    'answers watchman_summary with no_data for every section when the directory is %s',
+    async (_label, kind) => {
+      const dir =
+        kind === 'empty' ? await mkdtemp(join(tmpdir(), 'watchman-mcp-summary-empty-')) : kind;
+      const client = await connect({ WATCHMAN_SNAPSHOT_DIR: dir });
+      try {
+        const { structured, text } = await call(client, 'watchman_summary');
+        expect(structured.synthetic).toBe(false);
+        expect(structured.snapshot).toMatchObject({ origin: 'unavailable' });
+        expect(text).not.toContain('synthetic fixture');
+        if (kind !== 'empty') expect(text).not.toContain(dir);
+        for (const key of ['attention', 'flow', 'spend', 'metrics'] as const) {
+          expect(structured[key]).toMatchObject({
+            state: 'no_data',
+            reason: expect.any(String),
+          });
+        }
+      } finally {
+        await client.close();
+        if (kind === 'empty') await rm(dir, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
 });
 
 describe('watchman-mcp startup', () => {

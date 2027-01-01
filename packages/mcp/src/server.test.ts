@@ -37,15 +37,31 @@ afterEach(async () => {
 });
 
 describe('the registered tool list', () => {
-  it('is exactly the four read tools: adding any other tool, a write tool included, fails here', async () => {
+  it('is exactly the five read tools: adding any other tool, a write tool included, fails here', async () => {
     const { tools } = await (await connect()).listTools();
     expect(tools.map((t) => t.name)).toEqual([
+      'watchman_summary',
       'get_attention',
       'get_flow',
       'get_spend',
       'get_metrics',
     ]);
-    expect(TOOL_NAMES).toEqual(['get_attention', 'get_flow', 'get_spend', 'get_metrics']);
+    expect(TOOL_NAMES).toEqual([
+      'watchman_summary',
+      'get_attention',
+      'get_flow',
+      'get_spend',
+      'get_metrics',
+    ]);
+  });
+
+  it('advertises watchman_summary as read-only and non-destructive', async () => {
+    const { tools } = await (await connect()).listTools();
+    const summary = tools.find((t) => t.name === 'watchman_summary');
+    expect(summary).toBeDefined();
+    expect(summary?.annotations).toMatchObject(READ_ONLY_ANNOTATIONS);
+    expect(summary?.annotations?.readOnlyHint).toBe(true);
+    expect(summary?.annotations?.destructiveHint).toBe(false);
   });
 
   it('annotates every tool read-only, non-destructive, idempotent and closed-world', async () => {
@@ -87,6 +103,38 @@ describe('tool calls', () => {
     await client.callTool({ name: 'get_flow', arguments: {} });
     await client.callTool({ name: 'get_spend', arguments: {} });
     expect(seen).toEqual([NOW.toISOString(), NOW.toISOString()]);
+  });
+
+  it('returns the summary headlines, optionally narrowed by project', async () => {
+    const client = await connect();
+    const all = await client.callTool({ name: 'watchman_summary', arguments: {} });
+    expect(all.structuredContent).toMatchObject({
+      synthetic: true,
+      attention: {
+        state: 'value',
+        waiting: expect.any(Number),
+        top: { title: expect.any(String) },
+      },
+      flow: {
+        state: 'value',
+        done_this_week: expect.any(Number),
+        done_last_week: expect.any(Number),
+        delta: expect.any(Number),
+        open_prs: expect.any(Number),
+        open_issues: expect.any(Number),
+        stale_count: expect.any(Number),
+      },
+      spend: { state: 'value', month: '2026-01' },
+      metrics: { state: 'no_data' },
+    });
+    const alpha = await client.callTool({
+      name: 'watchman_summary',
+      arguments: { project: ' Project Alpha ' },
+    });
+    expect(alpha.structuredContent).toMatchObject({
+      filter: { project: 'Project Alpha' },
+      spend: { state: 'no_data', reason: 'spend is reported per provider, not per project' },
+    });
   });
 
   it('applies the limit and the filter', async () => {
