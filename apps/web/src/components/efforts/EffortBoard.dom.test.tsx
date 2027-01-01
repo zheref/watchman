@@ -665,6 +665,36 @@ describe('interactive efforts', () => {
       expect(container.querySelector('[aria-label="Search efforts"]')).toHaveProperty('value', '');
     },
   );
+  it('recovers a closed-only snapshot at default filters without Reset filters', async () => {
+    const closedOnly = {
+      ...snapshot,
+      efforts: [snapshot.efforts[1]],
+    };
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => closedOnly,
+    } as Response);
+    await load();
+    expect(container.querySelector('[aria-label="Filter status"]')).toHaveProperty(
+      'value',
+      'active',
+    );
+    expect(container.textContent).toContain('No efforts match the current filters.');
+    expect(container.textContent).not.toContain('Done');
+    expect(
+      [...container.querySelectorAll('button')].some((element) =>
+        element.textContent?.includes('Reset filters'),
+      ),
+    ).toBe(false);
+    const showAll = button('Show all statuses');
+    expect(showAll).toBeTruthy();
+    expect(showAll.tagName).toBe('BUTTON');
+    expect(showAll.getAttribute('type')).toBe('button');
+    await click(showAll);
+    expect(container.querySelector('[aria-label="Filter status"]')).toHaveProperty('value', 'all');
+    expect(container.textContent).toContain('Done');
+    expect(container.textContent).not.toContain('No efforts match the current filters.');
+  });
   it('does not request effort data when access is unavailable', async () => {
     const fetchMock = vi
       .spyOn(globalThis, 'fetch')

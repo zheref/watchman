@@ -71,6 +71,20 @@ function ResetFiltersButton({ onReset }: { onReset: () => void }) {
   );
 }
 
+function ShowAllStatusesButton({ onShowAll }: { onShowAll: () => void }) {
+  return (
+    <chakra.button
+      css={control}
+      type="button"
+      cursor="pointer"
+      _focusVisible={tileFocus}
+      onClick={onShowAll}
+    >
+      Show all statuses
+    </chakra.button>
+  );
+}
+
 function EffortStatus({ effort }: { effort: Effort }) {
   return (
     <chakra.span
@@ -630,10 +644,14 @@ export function EffortBoard({ effortId }: { effortId?: string } = {}) {
                 Show more efforts
               </chakra.button>
             )}
-            {folded.length > 0 && efforts.length === 0 && filtersActive ? (
+            {folded.length > 0 && efforts.length === 0 ? (
               <>
                 <chakra.p py="6">No efforts match the current filters.</chakra.p>
-                <ResetFiltersButton onReset={resetFilters} />
+                {filtersActive ? (
+                  <ResetFiltersButton onReset={resetFilters} />
+                ) : (
+                  <ShowAllStatusesButton onShowAll={() => setStatus('all')} />
+                )}
               </>
             ) : (
               complete &&
