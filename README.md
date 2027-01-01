@@ -49,7 +49,7 @@ This is one npm-workspaces monorepo (npm only: no pnpm, yarn or bun, and one roo
 | `apps/web`      | `@watchman/web`    | Next.js (App Router, TypeScript): the dashboard (home, four drill-downs) on the Chakra UI v3 Metro theme; `/theme` previews the primitives.       |
 | `apps/mobile`   | `@watchman/mobile` | Expo (TypeScript, Expo Router): the Attention tile on a phone, from the synthetic fixture.                                                        |
 | `packages/core` | `@watchman/core`   | The versioned `Snapshot` model and its validation, the Attention ranking and Flow/Spend/Metrics helpers, source adapters and synthetic fixtures.  |
-| `packages/mcp`  | `@watchman/mcp`    | The read-only MCP server: four tools (attention, flow, spend, metrics) over the snapshot, stdio only. Its contract is `packages/mcp/CONTRACT.md`. |
+| `packages/mcp`  | `@watchman/mcp`    | The read-only MCP server: five tools (attention, flow, spend, metrics, watchman_summary) over the snapshot, stdio only. Its contract is `packages/mcp/CONTRACT.md`. |
 | `packages/ui`   | `@watchman/ui`     | The shared presentation layer: the words and small formatters both apps print (`KIND_LABEL`, `waitedLabel`, `linkHost`, `linkDestination`).       |
 | `artifacts`     | (not a package)    | `watchman-v0.tsx`, the single-file Claude artifact (v0), and the test that keeps it in step with `packages/core`.                                 |
 
@@ -422,8 +422,8 @@ expire, then open a fresh private window. Use the current
 
 `packages/mcp` lets agents read the four saved snapshot sections through the
 [Model Context Protocol](https://modelcontextprotocol.io), built on the official TypeScript SDK
-(v2: `@modelcontextprotocol/server`). It has exactly four tools, `get_attention`, `get_flow`,
-`get_spend` and `get_metrics`, all annotated read-only, and no resources, prompts or write tools; a
+(v2: `@modelcontextprotocol/server`). It has exactly five tools, `get_attention`, `get_flow`,
+`get_spend`, `get_metrics` and `watchman_summary`, all annotated read-only, and no resources, prompts or write tools; a
 test fails if any other tool is registered. Each tool takes an optional `project` and an optional
 time bound (`since` as ISO 8601 and/or `window` such as `7d`), validated, and answers compact JSON
 whose top level carries `source` and `as_of`. A section nobody reported is an explicit `no_data`
