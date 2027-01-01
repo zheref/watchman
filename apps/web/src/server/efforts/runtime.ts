@@ -590,8 +590,13 @@ export async function directory(path: string) {
 }
 
 /**
- * Darwin `O_NOFOLLOW_ANY`: refuse the open if any path component is a symlink. It cannot be
- * combined with `O_NOFOLLOW` (EINVAL). Node does not export the constant.
+ * Darwin `O_NOFOLLOW_ANY` (`<sys/fcntl.h>`: `0x20000000`): refuse the open if any path
+ * component is a symlink. It cannot be combined with `O_NOFOLLOW` (EINVAL). Node does not
+ * export the constant.
+ *
+ * `O_EVTONLY` is `0x8000` on this Darwin. It opens a vnode for event monitoring, but a
+ * metadata `open` of a mode `0000` file still fails with `EACCES`, so unreadable-file stats
+ * use `lstat` rather than `open` + `fstat`.
  */
 const DARWIN_O_NOFOLLOW_ANY = 0x20000000;
 
@@ -681,14 +686,84 @@ function safeChildName(name: string): boolean {
 }
 
 /**
- * Path that stays bound to an opened directory inode after the original pathname is swapped.
- * Linux uses `/proc/self/fd`; Darwin uses volfs (`/.vol/dev/ino`). `/dev/fd` is not a directory
- * on Darwin, so it cannot list children.
+ * Linux path that stays bound to an opened directory inode after the original pathname is
+ * swapped. `/proc/self/fd` is descriptor-relative. Darwin must not reconstruct a pathname
+ * from the inode through volfs: XNU `vfs_lookup.c` rebuilds an absolute path and then
+ * walks it, so a concurrent ancestor swap can redirect listing or child metadata.
  */
-function pinnedDirectoryPath(fd: number, info: Stats): string | undefined {
-  if (process.platform === 'linux') return `/proc/self/fd/${fd}`;
-  if (process.platform === 'darwin') return `/.vol/${info.dev}/${info.ino}`;
-  return undefined;
+function linuxPinnedDirectoryPath(fd: number): string {
+  return `/proc/self/fd/${fd}`;
+}
+
+/**
+ * Darwin path lookup that refuses a symlink in any component. `/.nofollow` is the path form
+ * of `RESOLVE_NOFOLLOW_ANY`, the same kernel check as `O_NOFOLLOW_ANY`.
+ */
+function darwinLookupPath(path: string): string {
+  return `/.nofollow${path}`;
+}
+
+function refusedLookup(error: unknown): boolean {
+  const code = errorCode(error);
+  return code === 'ENOENT' || code === 'ELOOP' || code === 'ENOTDIR';
+}
+
+/** True when `path` still opens as the same directory inode already held by `handle`. */
+async function sameVerifiedDirectory(handle: FileHandle, path: string): Promise<boolean> {
+  const pinned = await handle.stat();
+  if (!pinned.isDirectory()) return false;
+  const current = await openVerified(path, true);
+  if (!current) return false;
+  try {
+    const info = await current.stat();
+    return info.isDirectory() && info.dev === pinned.dev && info.ino === pinned.ino;
+  } finally {
+    await current.close();
+  }
+}
+
+/**
+ * Metadata for one child of a verified Darwin directory. The parent is re-opened with
+ * `O_NOFOLLOW_ANY` and must still be the verified inode; the child is `lstat`ed through
+ * `/.nofollow` so a swapped ancestor cannot redirect the lookup and a mode `0000` file
+ * can still be stated. A readable regular file is then opened with `O_NOFOLLOW_ANY` and
+ * must be that same inode.
+ */
+async function darwinChildStat(
+  handle: FileHandle,
+  directory: string,
+  name: string,
+): Promise<Stats | undefined> {
+  if (!safeChildName(name)) return undefined;
+  if (!(await sameVerifiedDirectory(handle, directory))) return undefined;
+  const child = join(directory, name);
+  let info: Stats;
+  try {
+    info = await lstat(darwinLookupPath(child));
+  } catch (error) {
+    if (refusedLookup(error)) return undefined;
+    throw error;
+  }
+  if (info.isFile() && (info.mode & 0o444) !== 0) {
+    const flags = verifiedOpenFlags(false);
+    if (flags === undefined) return undefined;
+    try {
+      const opened = await open(child, flags);
+      try {
+        const openedInfo = await opened.stat();
+        if (openedInfo.dev !== info.dev || openedInfo.ino !== info.ino) return undefined;
+      } finally {
+        await opened.close();
+      }
+    } catch (error) {
+      if (errorCode(error) !== 'EACCES') {
+        if (refusedOpen(error)) return undefined;
+        throw error;
+      }
+    }
+  }
+  if (!(await sameVerifiedDirectory(handle, directory))) return undefined;
+  return info;
 }
 
 /**
@@ -769,31 +844,56 @@ export async function openDirectDirectory(path: string): Promise<DirectDirectory
   if (!handle) return undefined;
   try {
     const info = await handle.stat();
-    const pinned = info.isDirectory() ? pinnedDirectoryPath(handle.fd, info) : undefined;
-    if (!pinned) {
+    if (!info.isDirectory()) {
       await handle.close();
       return undefined;
     }
-    return {
-      readdir: async () => {
-        try {
-          return await readdir(pinned, { withFileTypes: true });
-        } catch (error) {
-          if (errorCode(error) === 'ENOENT') return [];
-          throw error;
-        }
-      },
-      lstat: async (name: string) => {
-        if (!safeChildName(name)) return undefined;
-        try {
-          return await lstat(join(pinned, name));
-        } catch (error) {
-          if (errorCode(error) === 'ENOENT') return undefined;
-          throw error;
-        }
-      },
-      close: () => handle.close(),
-    };
+    if (process.platform === 'linux') {
+      const pinned = linuxPinnedDirectoryPath(handle.fd);
+      return {
+        readdir: async () => {
+          try {
+            return await readdir(pinned, { withFileTypes: true });
+          } catch (error) {
+            if (errorCode(error) === 'ENOENT') return [];
+            throw error;
+          }
+        },
+        lstat: async (name: string) => {
+          if (!safeChildName(name)) return undefined;
+          try {
+            return await lstat(join(pinned, name));
+          } catch (error) {
+            if (errorCode(error) === 'ENOENT') return undefined;
+            throw error;
+          }
+        },
+        close: () => handle.close(),
+      };
+    }
+    if (process.platform === 'darwin') {
+      return {
+        readdir: async () => {
+          try {
+            if (!(await sameVerifiedDirectory(handle, path))) return [];
+            const entries = await readdir(darwinLookupPath(path), { withFileTypes: true });
+            if (!(await sameVerifiedDirectory(handle, path))) return [];
+            const kept: Dirent[] = [];
+            for (const entry of entries) {
+              if (await darwinChildStat(handle, path, entry.name)) kept.push(entry);
+            }
+            return kept;
+          } catch (error) {
+            if (refusedLookup(error)) return [];
+            throw error;
+          }
+        },
+        lstat: (name: string) => darwinChildStat(handle, path, name),
+        close: () => handle.close(),
+      };
+    }
+    await handle.close();
+    return undefined;
   } catch (error) {
     await handle.close().catch(() => undefined);
     throw error;

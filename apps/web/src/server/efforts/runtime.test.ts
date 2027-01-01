@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -42,6 +43,10 @@ import {
 
 // node:fs named exports are not configurable in ESM, so the failure modes are injected here.
 const fsFail = vi.hoisted(() => ({ mkdir: false, rm: false, probeEmfile: false }));
+const fsCalls = vi.hoisted(() => ({
+  paths: [] as string[],
+  opens: [] as { path: string; flags: unknown; ok: boolean; code?: string }[],
+}));
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
   return {
@@ -61,6 +66,40 @@ vi.mock('node:fs', async (importOriginal) => {
         throw Object.assign(new Error('too many open files'), { code: 'EMFILE' });
       return actual.openSync(...args);
     }) as typeof actual.openSync,
+  };
+});
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  const record = (path: unknown) => {
+    if (typeof path === 'string') fsCalls.paths.push(path);
+  };
+  return {
+    ...actual,
+    readdir: (async (...args: Parameters<typeof actual.readdir>) => {
+      record(args[0]);
+      return actual.readdir(...args);
+    }) as typeof actual.readdir,
+    lstat: (async (...args: Parameters<typeof actual.lstat>) => {
+      record(args[0]);
+      return actual.lstat(...args);
+    }) as typeof actual.lstat,
+    open: (async (...args: Parameters<typeof actual.open>) => {
+      const path = String(args[0]);
+      record(path);
+      try {
+        const handle = await actual.open(...args);
+        fsCalls.opens.push({ path, flags: args[1], ok: true });
+        return handle;
+      } catch (error) {
+        fsCalls.opens.push({
+          path,
+          flags: args[1],
+          ok: false,
+          code: (error as NodeJS.ErrnoException).code,
+        });
+        throw error;
+      }
+    }) as typeof actual.open,
   };
 });
 
@@ -747,6 +786,14 @@ describe('direct reads that refuse a swapped or escaping ancestor', () => {
       expect(await directDirectory(nested)).toBe(true);
       expect(await directFile(log)).toMatchObject({ size: 12 });
       expect(await boundedText(log, 1024, true)).toBe('{"ok":true}\n');
+      const listed = await openDirectDirectory(nested);
+      expect(listed).toBeTruthy();
+      try {
+        expect((await listed!.readdir()).map((entry) => entry.name)).toEqual(['session.jsonl']);
+        expect(await listed!.lstat('session.jsonl')).toMatchObject({ size: 12 });
+      } finally {
+        await listed!.close();
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -812,7 +859,7 @@ describe('direct reads that refuse a swapped or escaping ancestor', () => {
     }
   });
 
-  it('keeps directory listing and child metadata on the verified inode after an ancestor swap', async () => {
+  it('keeps directory listing and child metadata from following an ancestor swap', async () => {
     const dir = scratch();
     try {
       const nested = join(dir, 'home', 'sessions');
@@ -824,13 +871,21 @@ describe('direct reads that refuse a swapped or escaping ancestor', () => {
       const opened = await openDirectDirectory(nested);
       expect(opened).toBeTruthy();
       try {
+        expect((await opened!.readdir()).map((entry) => entry.name)).toEqual(['session.jsonl']);
         renameSync(nested, `${nested}.moved`);
         symlinkSync(outside, nested);
         const names = (await opened!.readdir()).map((entry) => entry.name).sort();
-        expect(names).toEqual(['session.jsonl']);
         expect(names).not.toContain('decoy.jsonl');
-        expect(await opened!.lstat('session.jsonl')).toMatchObject({ size: 12 });
         expect(await opened!.lstat('decoy.jsonl')).toBeUndefined();
+        if (process.platform === 'linux') {
+          // `/proc/self/fd` stays bound to the verified inode after the pathname is swapped.
+          expect(names).toEqual(['session.jsonl']);
+          expect(await opened!.lstat('session.jsonl')).toMatchObject({ size: 12 });
+        } else {
+          // Darwin refuses the swapped pathname with `O_NOFOLLOW_ANY` instead of rebuilding it.
+          expect(names).toEqual([]);
+          expect(await opened!.lstat('session.jsonl')).toBeUndefined();
+        }
         expect(await directDirectory(nested)).toBe(false);
         expect(await directFile(join(nested, 'session.jsonl'))).toBeUndefined();
       } finally {
@@ -911,6 +966,109 @@ describe('direct reads that refuse a swapped or escaping ancestor', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('stats an unreadable direct file and still rejects a swapped ancestor symlink', async () => {
+    const dir = scratch();
+    try {
+      const nested = join(dir, 'conversations');
+      mkdirSync(nested);
+      const db = join(nested, 'session.db');
+      writeFileSync(db, 'private database');
+      chmodSync(db, 0);
+      const outside = join(dir, 'outside');
+      mkdirSync(outside);
+      const decoy = join(outside, 'session.db');
+      writeFileSync(decoy, 'escaped database');
+      chmodSync(decoy, 0);
+      try {
+        expect(await directFile(db)).toMatchObject({ size: 16 });
+        expect(await directFile(decoy)).toMatchObject({ size: 16 });
+        renameSync(nested, `${nested}.moved`);
+        symlinkSync(outside, nested);
+        expect(await directFile(db)).toBeUndefined();
+        expect(await directDirectory(nested)).toBe(false);
+      } finally {
+        try {
+          chmodSync(db, 0o644);
+        } catch {
+          /* the original pathname may now be the decoy symlink */
+        }
+        try {
+          chmodSync(join(`${nested}.moved`, 'session.db'), 0o644);
+        } catch {
+          /* the swap may not have landed */
+        }
+        chmodSync(decoy, 0o644);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform !== 'darwin')(
+    'never reconstructs a /.vol path and rejects an ancestor swap at open with ELOOP',
+    async () => {
+      const dir = scratch();
+      try {
+        const nested = join(dir, 'home', 'sessions');
+        mkdirSync(nested, { recursive: true });
+        const log = join(nested, 'session.jsonl');
+        writeFileSync(log, '{"ok":true}\n');
+        const outside = join(dir, 'outside');
+        mkdirSync(outside);
+        writeFileSync(join(outside, 'session.jsonl'), '{"escaped":true}\n');
+        const source = readFileSync(new URL('./runtime.ts', import.meta.url), 'utf8');
+        expect(source).not.toContain('/.vol/');
+        fsCalls.paths.length = 0;
+        fsCalls.opens.length = 0;
+        const opened = await openDirectDirectory(nested);
+        expect(opened).toBeTruthy();
+        try {
+          expect((await opened!.readdir()).map((entry) => entry.name)).toEqual(['session.jsonl']);
+          expect(await opened!.lstat('session.jsonl')).toMatchObject({ size: 12 });
+        } finally {
+          await opened!.close();
+        }
+        expect(fsCalls.paths.some((path) => path.includes('/.vol/'))).toBe(false);
+        expect(fsCalls.opens.some((entry) => entry.path.includes('/.vol/'))).toBe(false);
+        expect(
+          fsCalls.opens
+            .filter((entry) => entry.ok)
+            .every((entry) => typeof entry.flags === 'number' && (entry.flags & 0x20000000) !== 0),
+        ).toBe(true);
+
+        fsCalls.paths.length = 0;
+        fsCalls.opens.length = 0;
+        renameSync(nested, `${nested}.moved`);
+        symlinkSync(outside, nested);
+        expect(await openDirectDirectory(nested)).toBeUndefined();
+        expect(await directFile(log)).toBeUndefined();
+        expect(await boundedText(log, 1024, true)).toBe('');
+        expect(fsCalls.paths.some((path) => path.includes('/.vol/'))).toBe(false);
+        expect(fsCalls.opens.some((entry) => entry.path.includes('/.vol/'))).toBe(false);
+        const swappedOpens = fsCalls.opens.filter(
+          (entry) => entry.path === nested || entry.path === log,
+        );
+        expect(swappedOpens.length).toBeGreaterThan(0);
+        expect(
+          swappedOpens.every(
+            (entry) =>
+              entry.ok === false &&
+              entry.code === 'ELOOP' &&
+              typeof entry.flags === 'number' &&
+              (entry.flags & 0x20000000) !== 0,
+          ),
+        ).toBe(true);
+        expect(
+          fsCalls.opens.filter(
+            (entry) => entry.ok && (entry.path === nested || entry.path.startsWith(`${outside}/`)),
+          ),
+        ).toEqual([]);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it.skipIf(process.platform !== 'darwin')(
     'retries the Darwin ancestor probe after a transient EMFILE instead of disabling verified reads',
