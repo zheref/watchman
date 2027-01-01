@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   ATTENTION_KINDS,
+  LIFECYCLE_MODES,
   MAX_WINDOW_DAYS,
   METRIC_NAMES,
   WINDOW_PATTERN,
@@ -185,7 +186,17 @@ export const flowOutputSchema = z.strictObject({
       ...provenance,
       totals: z.strictObject({ open_prs: count, open_issues: count, projects: count }),
       projects: z.array(
-        z.strictObject({ project: text, open_prs: count, open_issues: count, ...provenance }),
+        z.strictObject({
+          project: text,
+          open_prs: count,
+          open_issues: count,
+          lifecycle_mode: z
+            .enum(LIFECYCLE_MODES)
+            .describe(
+              'Resolved nen lifecycle.mode: mvp-solo (Gon), mvp-local (Killua), or production (Kurapika). An omitted snapshot value is production.',
+            ),
+          ...provenance,
+        }),
       ),
       throughput: z
         .strictObject({

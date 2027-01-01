@@ -76,6 +76,7 @@ export default async function FlowPage() {
                 caption="Open pull requests and issues per project, busiest first"
                 columns={[
                   { header: 'Project' },
+                  { header: 'Lifecycle' },
                   { header: 'Open PRs', numeric: true },
                   { header: 'Open issues', numeric: true },
                   { header: 'Source' },
@@ -84,6 +85,7 @@ export default async function FlowPage() {
                   key: p.project,
                   cells: [
                     p.project,
+                    p.lifecycle,
                     p.open_prs,
                     p.open_issues,
                     <Provenance key="stamp" {...p.stamp} />,

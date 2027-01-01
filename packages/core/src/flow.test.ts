@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import fullFixture from '../fixtures/synthetic/full.json';
-import { assertSnapshot, flowTotals, staleItems, throughput, weekBounds } from './index';
+import {
+  assertSnapshot,
+  flowTotals,
+  lifecycleLabel,
+  resolveLifecycleMode,
+  staleItems,
+  throughput,
+  weekBounds,
+} from './index';
 import { NOW, workItem } from './test/builders';
 
 describe('weekBounds', () => {
@@ -89,5 +97,19 @@ describe('flowTotals', () => {
       projects: 3,
     });
     expect(flowTotals([])).toEqual({ open_prs: 0, open_issues: 0, projects: 0 });
+  });
+});
+
+describe('lifecycle mode', () => {
+  it('defaults an omitted mode to production (Kurapika)', () => {
+    expect(resolveLifecycleMode(undefined)).toBe('production');
+    expect(lifecycleLabel(undefined)).toBe('Kurapika (production)');
+  });
+
+  it('labels each declared mode with its persona', () => {
+    expect(lifecycleLabel('mvp-solo')).toBe('Gon (mvp-solo)');
+    expect(lifecycleLabel('mvp-local')).toBe('Killua (mvp-local)');
+    expect(lifecycleLabel('production')).toBe('Kurapika (production)');
+    expect(resolveLifecycleMode('mvp-solo')).toBe('mvp-solo');
   });
 });

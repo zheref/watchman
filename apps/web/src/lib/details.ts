@@ -7,10 +7,13 @@ import {
   metricCells,
   metricTrend,
   monthOf,
+  lifecycleLabel,
   rankAttention,
+  resolveLifecycleMode,
   staleItems,
   type Board,
   type FlowProject,
+  type LifecycleMode,
   type MetricName,
   type NoData,
   type RankedAttentionItem,
@@ -65,6 +68,10 @@ export interface FlowProjectRow {
   project: string;
   open_prs: number;
   open_issues: number;
+  /** Resolved mode: omitted snapshot values become `production`. */
+  lifecycle_mode: LifecycleMode;
+  /** Display label, e.g. `Gon (mvp-solo)`. */
+  lifecycle: string;
   stamp: Stamp;
 }
 
@@ -94,6 +101,8 @@ export function busiestProjects(projects: readonly FlowProject[]): FlowProjectRo
       project: p.project,
       open_prs: p.open_prs,
       open_issues: p.open_issues,
+      lifecycle_mode: resolveLifecycleMode(p.lifecycle_mode),
+      lifecycle: lifecycleLabel(p.lifecycle_mode),
       stamp: stampOf(p),
     }));
 }

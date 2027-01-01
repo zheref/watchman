@@ -306,6 +306,153 @@ describe('createGitHubAdapter', () => {
     expect(snapshot.flow.state).toBe('value');
     expect(snapshot.spend.state).toBe('no_data');
   });
+
+  it('records lifecycle.mode from nen/workflow.json through the read-only contents API', async () => {
+    const w = world();
+    w.repos = [
+      {
+        owner: 'sample-owner',
+        name: 'solo',
+        workflowJson: JSON.stringify({ lifecycle: { mode: 'mvp-solo' } }),
+      },
+      {
+        owner: 'sample-owner',
+        name: 'local',
+        workflowJson: JSON.stringify({
+          $comment: 'café 😀',
+          lifecycle: { mode: 'mvp-local' },
+        }),
+      },
+      {
+        owner: 'sample-owner',
+        name: 'prod',
+        workflowJson: JSON.stringify({ lifecycle: { mode: 'production' } }),
+      },
+    ];
+    const gh = fakeGh(w);
+    const report = await createGitHubAdapter({ run: gh.run }).fetch({ now: NOW });
+    const flow = report.sections.flow!;
+    if (flow.state !== 'value') throw new Error('expected a value');
+    expect(flow.projects.map((p) => [p.project, p.lifecycle_mode])).toEqual([
+      ['solo', 'mvp-solo'],
+      ['local', 'mvp-local'],
+      ['prod', 'production'],
+    ]);
+    expect(gh.calls).toContainEqual(['api', 'repos/sample-owner/solo/contents/nen/workflow.json']);
+    for (const call of gh.calls) expect(() => assertReadOnlyGh(call)).not.toThrow();
+  });
+
+  it('omits lifecycle_mode when workflow.json is missing, unreadable or has no known mode', async () => {
+    const w = world();
+    w.repos = [
+      { owner: 'sample-owner', name: 'missing' },
+      { owner: 'sample-owner', name: 'null-file', workflowJson: null },
+      { owner: 'sample-owner', name: 'bad-json', workflowJson: '{ nope' },
+      { owner: 'sample-owner', name: 'no-key', workflowJson: JSON.stringify({ lifecycle: {} }) },
+      {
+        owner: 'sample-owner',
+        name: 'unknown-mode',
+        workflowJson: JSON.stringify({ lifecycle: { mode: 'mvp-vibe' } }),
+      },
+      {
+        owner: 'sample-owner',
+        name: 'bad-b64',
+        workflowContents: { encoding: 'base64', content: '@@@' },
+      },
+      {
+        owner: 'sample-owner',
+        name: 'not-b64',
+        workflowContents: { encoding: 'utf-8', content: '{"lifecycle":{"mode":"mvp-solo"}}' },
+      },
+      { owner: 'sample-owner', name: 'no-content', workflowContents: { encoding: 'base64' } },
+      { owner: 'sample-owner', name: 'dir', workflowContents: [{ name: 'workflow.json' }] },
+      {
+        owner: 'sample-owner',
+        name: 'bad-utf8',
+        workflowContents: { encoding: 'base64', content: '//4=' },
+      },
+      {
+        owner: 'sample-owner',
+        name: 'short-b64',
+        workflowContents: { encoding: 'base64', content: 'YQ' },
+      },
+      {
+        owner: 'sample-owner',
+        name: 'pad-mid',
+        workflowContents: { encoding: 'base64', content: 'YQ==YQ==' },
+      },
+      {
+        owner: 'sample-owner',
+        name: 'pad-hole',
+        workflowContents: { encoding: 'base64', content: 'Y=AA' },
+      },
+      {
+        owner: 'sample-owner',
+        name: 'trunc2',
+        workflowContents: { encoding: 'base64', content: 'ww==' },
+      },
+      {
+        owner: 'sample-owner',
+        name: 'badcont',
+        workflowContents: { encoding: 'base64', content: 'wyg=' },
+      },
+      {
+        owner: 'sample-owner',
+        name: 'overlong',
+        workflowContents: { encoding: 'base64', content: 'wIA=' },
+      },
+      {
+        owner: 'sample-owner',
+        name: 'surrogate',
+        workflowContents: { encoding: 'base64', content: '7aCA' },
+      },
+      {
+        owner: 'sample-owner',
+        name: 'trunc3',
+        workflowContents: { encoding: 'base64', content: '4KA=' },
+      },
+      {
+        owner: 'sample-owner',
+        name: 'leadf8',
+        workflowContents: { encoding: 'base64', content: '+ICAgA==' },
+      },
+      {
+        owner: 'sample-owner',
+        name: 'too-big',
+        workflowContents: { encoding: 'base64', content: '9JCAgA==' },
+      },
+      {
+        owner: 'sample-owner',
+        name: 'empty-b64',
+        workflowContents: { encoding: 'base64', content: '' },
+      },
+      {
+        owner: 'sample-owner',
+        name: 'lifecycle-str',
+        workflowJson: JSON.stringify({ lifecycle: 'nope' }),
+      },
+    ];
+    const gh = fakeGh(w);
+    const report = await createGitHubAdapter({ run: gh.run }).fetch({ now: NOW });
+    const flow = report.sections.flow!;
+    if (flow.state !== 'value') throw new Error('expected a value');
+    expect(flow.projects).toHaveLength(w.repos.length);
+    for (const project of flow.projects) expect(project.lifecycle_mode).toBeUndefined();
+
+    const broken = fakeGh({
+      viewer: 'sample-owner',
+      accounts: { 'sample-owner': 'User' },
+      repos: [{ owner: 'sample-owner', name: 'plain' }],
+    });
+    const run = (args: readonly string[]) =>
+      args[0] === 'api' && String(args[1]).includes('/contents/')
+        ? Promise.resolve('not json')
+        : broken.run(args);
+    const omitted = await createGitHubAdapter({ run }).fetch({ now: NOW });
+    const omittedFlow = omitted.sections.flow!;
+    if (omittedFlow.state !== 'value') throw new Error('expected a value');
+    expect(omittedFlow.projects[0]?.lifecycle_mode).toBeUndefined();
+  });
 });
 
 describe('mapPool', () => {

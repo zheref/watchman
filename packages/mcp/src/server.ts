@@ -67,9 +67,10 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, { title: string; description: s
   get_flow: {
     title: 'Flow',
     description:
-      'Open pull requests and issues per project, throughput this week against last, items stale ' +
-      'for more than 3 days, and handoff board cards by state. A time filter narrows the stale ' +
-      'list to items active since then and adds counts opened and completed since then. ' +
+      'Open pull requests, issues and nen lifecycle mode per project, throughput this week against ' +
+      'last, items stale for more than 3 days, and handoff board cards by state. A time filter ' +
+      'narrows the stale list to items active since then and adds counts opened and completed ' +
+      'since then. ' +
       FILTER_HELP,
   },
   get_spend: {
