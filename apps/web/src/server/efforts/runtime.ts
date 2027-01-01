@@ -233,7 +233,12 @@ export function effortWorkDirectory(root: string = tmpdir()): string | null {
       state.work = made;
       removeDirectoriesOnExit();
     } catch {
-      if (made) rmSync(made, { recursive: true, force: true });
+      if (made)
+        try {
+          rmSync(made, { recursive: true, force: true });
+        } catch {
+          // Best effort: a leftover directory must not abort dashboard startup.
+        }
       state.work = null;
     }
   }

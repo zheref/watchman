@@ -22,6 +22,7 @@ import {
   command,
   effortGitBinding,
   effortLevel,
+  effortWorkDirectory,
   isFullObjectId,
   isXcrunShim,
   modelName,
@@ -32,6 +33,25 @@ import {
   surfaceName,
   verifyGitBinding,
 } from './runtime';
+
+// node:fs named exports are not configurable in ESM, so the failure modes are injected here.
+const fsFail = vi.hoisted(() => ({ mkdir: false, rm: false }));
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    mkdirSync: ((...args: Parameters<typeof actual.mkdirSync>) => {
+      if (fsFail.mkdir)
+        throw Object.assign(new Error('gh directory could not be made'), { code: 'EACCES' });
+      return actual.mkdirSync(...args);
+    }) as typeof actual.mkdirSync,
+    rmSync: ((...args: Parameters<typeof actual.rmSync>) => {
+      if (fsFail.rm)
+        throw Object.assign(new Error('work directory could not be removed'), { code: 'EPERM' });
+      return actual.rmSync(...args);
+    }) as typeof actual.rmSync,
+  };
+});
 
 const OID = 'a'.repeat(40);
 // Redaction fixtures are assembled at runtime so the source never carries a secret-shaped
@@ -243,6 +263,28 @@ describe('real collector binaries', () => {
       GIT_PAGER: 'cat',
       GH_PROMPT_DISABLED: '1',
     });
+  });
+});
+
+describe('efforts work directory', () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    fsFail.mkdir = false;
+    fsFail.rm = false;
+    resetEffortTools();
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('returns null without throwing when creation fails partway and cleanup also fails', () => {
+    resetEffortTools();
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'watchman-work-')));
+    dirs.push(root);
+    fsFail.mkdir = true;
+    fsFail.rm = true;
+    expect(() => effortWorkDirectory(root)).not.toThrow();
+    expect(effortWorkDirectory(root)).toBeNull();
+    // mkdtemp succeeded and the failed cleanup left the partial directory behind.
+    expect(readdirSync(root).some((name) => name.startsWith('watchman-efforts-'))).toBe(true);
   });
 });
 
