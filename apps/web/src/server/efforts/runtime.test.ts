@@ -1,12 +1,12 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -16,6 +16,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   assertReadOnlyCommand,
@@ -30,6 +31,7 @@ import {
   effortGitBinding,
   effortLevel,
   effortWorkDirectory,
+  GH_STORED_LOGIN_UNSUPPORTED,
   isFullObjectId,
   isXcrunShim,
   modelName,
@@ -37,12 +39,23 @@ import {
   resetEffortTools,
   resolveEffortTools,
   resolveTool,
+  storedGhAccessToken,
+  storedGhConfigDir,
+  storedGhLoginDir,
   surfaceName,
   verifyGitBinding,
 } from './runtime';
 
 // node:fs named exports are not configurable in ESM, so the failure modes are injected here.
-const fsFail = vi.hoisted(() => ({ mkdir: false, rm: false, probeEmfile: false }));
+const fsFail = vi.hoisted(() => ({
+  mkdir: false,
+  rm: false,
+  probeEmfile: false,
+  stagingWrite: false,
+  hostsPath: '',
+  hostsOpens: 0,
+  failHostsOpenAfter: 0,
+}));
 const fsCalls = vi.hoisted(() => ({
   paths: [] as string[],
   opens: [] as { path: string; flags: unknown; ok: boolean; code?: string }[],
@@ -64,8 +77,19 @@ vi.mock('node:fs', async (importOriginal) => {
     openSync: ((...args: Parameters<typeof actual.openSync>) => {
       if (fsFail.probeEmfile && args[0] === '/var')
         throw Object.assign(new Error('too many open files'), { code: 'EMFILE' });
+      const path = String(args[0]);
+      if (fsFail.hostsPath && path === fsFail.hostsPath) {
+        fsFail.hostsOpens += 1;
+        if (fsFail.failHostsOpenAfter > 0 && fsFail.hostsOpens > fsFail.failHostsOpenAfter)
+          throw Object.assign(new Error('hosts.yml disappeared'), { code: 'ENOENT' });
+      }
       return actual.openSync(...args);
     }) as typeof actual.openSync,
+    writeFileSync: ((...args: Parameters<typeof actual.writeFileSync>) => {
+      if (fsFail.stagingWrite && String(args[0]).includes('gh-login-'))
+        throw Object.assign(new Error('staging write interrupted'), { code: 'EIO' });
+      return actual.writeFileSync(...args);
+    }) as typeof actual.writeFileSync,
   };
 });
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -316,26 +340,130 @@ describe('real collector binaries', () => {
   });
 });
 
+describe('git remote helper deny', () => {
+  const git = resolveTool('git');
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it.each(['git', 'nen', 'gh'] as const)(
+    'sets an empty GIT_ALLOW_PROTOCOL for %s even when the parent allowed a custom helper',
+    (tool) => {
+      const env = childEnvironment(
+        tool,
+        { git: '/opt/real/bin/git', nen: '/opt/nen/bin/nen', gh: '/opt/gh/bin/gh' },
+        { PATH: '/usr/bin', GIT_ALLOW_PROTOCOL: 'watchmanprobe' },
+      );
+      expect(env.GIT_ALLOW_PROTOCOL).toBe('');
+    },
+  );
+
+  it.runIf(!!git)('denies a custom remote helper that protocol.allow=never cannot override', () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'watchman-helper-')));
+    dirs.push(home);
+    const repo = join(home, 'repo');
+    const helpers = join(home, 'helpers');
+    const log = join(home, 'helper.log');
+    mkdirSync(repo);
+    mkdirSync(helpers);
+    writeFileSync(log, '');
+    const helper = join(helpers, 'git-remote-watchmanprobe');
+    writeFileSync(
+      helper,
+      `#!/bin/sh\necho "helper-ran $*" >> '${log.replaceAll("'", `'\\''`)}'\necho 'fatal: helper should not have been invoked' >&2\nexit 1\n`,
+    );
+    chmodSync(helper, 0o755);
+    const plain = {
+      NODE_ENV: 'test',
+      HOME: home,
+      PATH: `${helpers}:/usr/bin:/bin`,
+    } as const;
+    execFileSync(git!, ['init', '-q'], { cwd: repo, env: plain });
+    execFileSync(git!, ['remote', 'add', 'probe', 'watchmanprobe::dummy'], {
+      cwd: repo,
+      env: plain,
+    });
+    execFileSync(git!, ['config', 'protocol.watchmanprobe.allow', 'always'], {
+      cwd: repo,
+      env: plain,
+    });
+
+    // Control: protocol.allow=never still lets an explicitly allowed custom helper run.
+    expect(() =>
+      execFileSync(git!, ['-c', 'protocol.allow=never', 'ls-remote', 'probe'], {
+        cwd: repo,
+        env: plain,
+      }),
+    ).toThrow();
+    expect(readFileSync(log, 'utf8')).toContain('helper-ran');
+    writeFileSync(log, '');
+
+    const env = childEnvironment('git', { git }, { ...plain, GIT_ALLOW_PROTOCOL: 'watchmanprobe' });
+    expect(env.GIT_ALLOW_PROTOCOL).toBe('');
+    expect(() =>
+      execFileSync(git!, ['ls-remote', 'probe'], {
+        cwd: repo,
+        env: env as NodeJS.ProcessEnv,
+      }),
+    ).toThrow(/transport 'watchmanprobe' not allowed/);
+    expect(readFileSync(log, 'utf8')).toBe('');
+    // Local collector reads still succeed with every transport denied.
+    execFileSync(git!, ['rev-parse', '--path-format=absolute', '--git-common-dir'], {
+      cwd: repo,
+      env: env as NodeJS.ProcessEnv,
+    });
+  });
+});
+
 describe('gh stored login directory', () => {
   const tools = { gh: '/opt/homebrew/bin/gh' };
   const workDir = '/private/watchman-efforts';
   const cwd = '/repo/watchman';
 
-  it('resolves a relative GH_CONFIG_DIR to an absolute path when no token is set', () => {
+  it('resolves a relative GH_CONFIG_DIR to an absolute path against the process cwd', () => {
+    expect(storedGhConfigDir('relative/gh-config', cwd)).toBe(resolve(cwd, 'relative/gh-config'));
+    expect(isAbsolute(storedGhConfigDir('relative/gh-config', cwd)!)).toBe(true);
+    expect(storedGhLoginDir({ GH_CONFIG_DIR: 'relative/gh-config' }, cwd)).toBe(
+      resolve(cwd, 'relative/gh-config'),
+    );
+  });
+
+  it('preserves an absolute GH_CONFIG_DIR', () => {
+    const stored = '/home/u/.config/gh';
+    expect(storedGhConfigDir(stored, cwd)).toBe(stored);
+    expect(storedGhLoginDir({ GH_CONFIG_DIR: stored }, cwd)).toBe(stored);
+  });
+
+  it.each([undefined, '', '   '])(
+    'falls back to the default gh login directory when GH_CONFIG_DIR is unset or blank (%j)',
+    (configDir) => {
+      expect(storedGhConfigDir(configDir, cwd)).toBe(configDir);
+      expect(
+        storedGhLoginDir(
+          { GH_CONFIG_DIR: configDir, XDG_CONFIG_HOME: '/home/u/.config', HOME: '/home/u' },
+          cwd,
+        ),
+      ).toBe('/home/u/.config/gh');
+      expect(storedGhLoginDir({ GH_CONFIG_DIR: configDir, HOME: '/home/u' }, cwd)).toBe(
+        '/home/u/.config/gh',
+      );
+    },
+  );
+
+  it('isolates collector gh to the private workDir directory when no token is set', () => {
     const env = childEnvironment(
       'gh',
       tools,
       { PATH: '/usr/bin', GH_CONFIG_DIR: 'relative/gh-config' },
       null,
       workDir,
-      cwd,
     );
-    expect(env.GH_CONFIG_DIR).toBe(resolve(cwd, 'relative/gh-config'));
-    expect(isAbsolute(env.GH_CONFIG_DIR!)).toBe(true);
-    expect(env.GH_CONFIG_DIR).not.toBe(join(workDir, 'gh'));
+    expect(env.GH_CONFIG_DIR).toBe(join(workDir, 'gh'));
+    expect(env.GH_CONFIG_DIR).not.toBe(resolve(cwd, 'relative/gh-config'));
   });
 
-  it('preserves an absolute GH_CONFIG_DIR when no token is set', () => {
+  it('isolates collector gh from an absolute stored GH_CONFIG_DIR when no token is set', () => {
     const stored = '/home/u/.config/gh';
     const env = childEnvironment(
       'gh',
@@ -343,9 +471,9 @@ describe('gh stored login directory', () => {
       { PATH: '/usr/bin', GH_CONFIG_DIR: stored },
       null,
       workDir,
-      cwd,
     );
-    expect(env.GH_CONFIG_DIR).toBe(stored);
+    expect(env.GH_CONFIG_DIR).toBe(join(workDir, 'gh'));
+    expect(env.GH_CONFIG_DIR).not.toBe(stored);
   });
 
   it.each(['GH_TOKEN', 'GITHUB_TOKEN'] as const)(
@@ -361,14 +489,13 @@ describe('gh stored login directory', () => {
         },
         null,
         workDir,
-        cwd,
       );
       expect(env.GH_CONFIG_DIR).toBe(join(workDir, 'gh'));
     },
   );
 
   it.each([undefined, '', '   '])(
-    'preserves an unset or blank GH_CONFIG_DIR (%j) when no token is set',
+    'isolates collector gh when GH_CONFIG_DIR is unset or blank (%j) and no token is set',
     (configDir) => {
       const env = childEnvironment(
         'gh',
@@ -376,11 +503,524 @@ describe('gh stored login directory', () => {
         { PATH: '/usr/bin', GH_CONFIG_DIR: configDir },
         null,
         workDir,
-        cwd,
       );
-      expect(env.GH_CONFIG_DIR).toBe(configDir);
+      expect(env.GH_CONFIG_DIR).toBe(join(workDir, 'gh'));
     },
   );
+});
+
+describe('stored gh access token', () => {
+  const dirs: string[] = [];
+  const scratch = () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'watchman-gh-login-')));
+    dirs.push(dir);
+    return dir;
+  };
+  afterEach(() => {
+    fsFail.stagingWrite = false;
+    fsFail.hostsPath = '';
+    fsFail.hostsOpens = 0;
+    fsFail.failHostsOpenAfter = 0;
+    vi.unstubAllEnvs();
+    resetEffortTools();
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  const TOKEN = ['fixture', 'stored', 'login'].join('-');
+  const QUERY = [
+    'api',
+    'graphql',
+    '--hostname',
+    'github.com',
+    '-f',
+    'query={ viewer { login } }',
+  ] as string[];
+  const HOSTS = `github.com:\n    oauth_token: ${TOKEN}\n    user: fixture\n`;
+
+  const fakeGh = (
+    dir: string,
+    stored: string,
+    log: string,
+    options: { help?: string; tokenStdout?: string; tokenStderr?: string; tokenExit?: number } = {},
+    marks: string = dir,
+  ) => {
+    const path = join(dir, 'gh-fixture');
+    const helpFile = join(dir, 'help.txt');
+    const stdoutFile = join(dir, 'token-stdout.txt');
+    const stderrFile = join(dir, 'token-stderr.txt');
+    writeFileSync(
+      helpFile,
+      options.help ??
+        'FLAGS\n      --no-refresh[=true|false]   Do not automatically refresh an expired token\n',
+    );
+    writeFileSync(stdoutFile, options.tokenStdout ?? `${TOKEN}\n`);
+    writeFileSync(stderrFile, options.tokenStderr ?? '');
+    const tokenExit = options.tokenExit ?? 0;
+    writeFileSync(
+      path,
+      `#!/bin/sh
+stored=${JSON.stringify(stored)}
+log=${JSON.stringify(log)}
+marks=${JSON.stringify(marks)}
+if [ "$1" = auth ] && [ "$2" = token ]; then
+  case " $* " in
+    *" --help "*|*" -h "*)
+      cat ${JSON.stringify(helpFile)}
+      exit 0
+      ;;
+  esac
+  case " $* " in
+    *" --no-refresh "*) ;;
+    *) printf refreshed > "$GH_CONFIG_DIR/refreshed"; printf 'refresh-capable token read\\n' >&2; exit 1 ;;
+  esac
+  if [ "$GH_CONFIG_DIR" = "$stored" ]; then
+    printf exposed > "$stored/exposed"
+  fi
+  if [ ! -f "$GH_CONFIG_DIR/hosts.yml" ]; then
+    printf 'missing staged hosts.yml\\n' >&2
+    exit 1
+  fi
+  node -e 'const fs=require("fs");const dir=process.argv[1];const log=process.argv[2];const stored=process.argv[3];const d=fs.lstatSync(dir);const h=fs.lstatSync(dir+"/hosts.yml");const hosts=fs.readFileSync(dir+"/hosts.yml","utf8");const source=fs.readFileSync(stored+"/hosts.yml","utf8");fs.writeFileSync(log, JSON.stringify({dir:d.mode&511,hostsMode:h.mode&511,sameAsStored:dir===stored,hosts,matchesSource:hosts===source}));' "$GH_CONFIG_DIR" "$log" "$stored"
+  cat ${JSON.stringify(stderrFile)} >&2
+  cat ${JSON.stringify(stdoutFile)}
+  exit ${tokenExit}
+fi
+if [ "$GH_CONFIG_DIR" = "$stored" ]; then
+  printf mutated > "$stored/mutated"
+fi
+printf '%s' "$GH_CONFIG_DIR" > "$marks/config-dir"
+printf mutated > "$marks/collector-wrote"
+if [ -n "$GH_TOKEN" ] || [ -n "$GITHUB_TOKEN" ]; then
+  printf present > "$marks/token-present"
+elif [ -f "$GH_CONFIG_DIR/hosts.yml" ] && grep -q oauth_token "$GH_CONFIG_DIR/hosts.yml"; then
+  printf present > "$marks/token-present"
+  if [ -n "$GH_TOKEN" ]; then
+    printf leaked > "$marks/env-token"
+  fi
+fi
+printf '%s' '{"data":{}}'
+`,
+    );
+    chmodSync(path, 0o755);
+    return path;
+  };
+
+  const workDir = () => {
+    const dir = scratch();
+    chmodSync(dir, 0o700);
+    mkdirSync(join(dir, 'gh'), { mode: 0o700 });
+    return dir;
+  };
+
+  it('reads the stored token with --no-refresh from a private staging copy', async () => {
+    const stored = scratch();
+    const log = join(scratch(), 'probe.json');
+    writeFileSync(join(stored, 'hosts.yml'), HOSTS, { mode: 0o644 });
+    const before = readFileSync(join(stored, 'hosts.yml'));
+    const gh = fakeGh(scratch(), stored, log);
+    const token = await storedGhAccessToken(
+      gh,
+      { gh },
+      { PATH: process.env.PATH, GH_CONFIG_DIR: stored, HOME: scratch() },
+      null,
+      workDir(),
+    );
+    expect(token).toBe(TOKEN);
+    expect(readFileSync(join(stored, 'hosts.yml'))).toEqual(before);
+    expect(readdirSync(stored)).toEqual(['hosts.yml']);
+    expect(existsSync(join(stored, 'exposed'))).toBe(false);
+    const probe = JSON.parse(readFileSync(log, 'utf8')) as {
+      dir: number;
+      hostsMode: number;
+      sameAsStored: boolean;
+      hosts: string;
+      matchesSource: boolean;
+    };
+    expect(probe.sameAsStored).toBe(false);
+    expect(probe.dir).toBe(0o700);
+    expect(probe.hostsMode).toBe(0o600);
+    expect(probe.hosts).toBe(HOSTS);
+    expect(probe.matchesSource).toBe(true);
+  });
+
+  it('resolves a relative GH_CONFIG_DIR before reading the stored login', async () => {
+    const cwd = scratch();
+    const stored = join(cwd, 'relative-gh');
+    mkdirSync(stored);
+    writeFileSync(join(stored, 'hosts.yml'), HOSTS);
+    const log = join(scratch(), 'probe.json');
+    const gh = fakeGh(scratch(), stored, log);
+    await expect(
+      storedGhAccessToken(
+        gh,
+        { gh },
+        { PATH: process.env.PATH, GH_CONFIG_DIR: 'relative-gh', HOME: scratch() },
+        null,
+        workDir(),
+        cwd,
+      ),
+    ).resolves.toBe(TOKEN);
+    expect(readdirSync(stored)).toEqual(['hosts.yml']);
+  });
+
+  it('refuses a symlinked hosts.yml and never reads through it', async () => {
+    const stored = scratch();
+    const secret = join(scratch(), 'hosts.yml');
+    writeFileSync(secret, HOSTS);
+    symlinkSync(secret, join(stored, 'hosts.yml'));
+    const log = join(scratch(), 'probe.json');
+    const gh = fakeGh(scratch(), stored, log);
+    await expect(
+      storedGhAccessToken(
+        gh,
+        { gh },
+        { PATH: process.env.PATH, GH_CONFIG_DIR: stored, HOME: scratch() },
+        null,
+        workDir(),
+      ),
+    ).resolves.toBeUndefined();
+    expect(existsSync(log)).toBe(false);
+    expect(readFileSync(secret, 'utf8')).toBe(HOSTS);
+  });
+
+  it('lets polling use the stored login without writing the real gh config directory', async () => {
+    const home = scratch();
+    const stored = scratch();
+    writeFileSync(join(stored, 'hosts.yml'), HOSTS);
+    const before = readFileSync(join(stored, 'hosts.yml'));
+    const log = join(scratch(), 'probe.json');
+    const marks = scratch();
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('GH_CONFIG_DIR', stored);
+    vi.stubEnv('GH_TOKEN', '');
+    vi.stubEnv('GITHUB_TOKEN', '');
+    vi.stubEnv('WATCHMAN_GH_BIN', fakeGh(scratch(), stored, log, {}, marks));
+    resetEffortTools();
+    await command('gh', QUERY, scratch());
+    const work = effortWorkDirectory()!;
+    const configDir = readFileSync(join(marks, 'config-dir'), 'utf8');
+    expect(readFileSync(join(stored, 'hosts.yml'))).toEqual(before);
+    expect(readdirSync(stored)).toEqual(['hosts.yml']);
+    expect(existsSync(join(stored, 'mutated'))).toBe(false);
+    expect(existsSync(join(stored, 'exposed'))).toBe(false);
+    expect(readdirSync(work).filter((name) => name.startsWith('gh-login-'))).toEqual([]);
+    expect(configDir.startsWith(`${work}/gh-`)).toBe(true);
+    expect(configDir).not.toBe(join(work, 'gh'));
+    expect(existsSync(configDir)).toBe(false);
+    expect(readFileSync(join(marks, 'collector-wrote'), 'utf8')).toBe('mutated');
+    expect(readFileSync(join(marks, 'token-present'), 'utf8')).toBe('present');
+    expect(existsSync(join(marks, 'env-token'))).toBe(false);
+  });
+
+  it.each(['GH_TOKEN', 'GITHUB_TOKEN'] as const)(
+    'does not read the stored login when %s is set',
+    async (tokenKey) => {
+      const home = scratch();
+      const stored = scratch();
+      writeFileSync(join(stored, 'hosts.yml'), HOSTS);
+      const log = join(scratch(), 'probe.json');
+      const marks = scratch();
+      vi.stubEnv('HOME', home);
+      vi.stubEnv('GH_CONFIG_DIR', stored);
+      vi.stubEnv('GH_TOKEN', '');
+      vi.stubEnv('GITHUB_TOKEN', '');
+      vi.stubEnv(tokenKey, ['placeholder', 'env', 'token'].join('-'));
+      vi.stubEnv('WATCHMAN_GH_BIN', fakeGh(scratch(), stored, log, {}, marks));
+      resetEffortTools();
+      await command('gh', QUERY, scratch());
+      const work = effortWorkDirectory()!;
+      const configDir = readFileSync(join(marks, 'config-dir'), 'utf8');
+      expect(existsSync(log)).toBe(false);
+      expect(readdirSync(stored)).toEqual(['hosts.yml']);
+      expect(configDir.startsWith(`${work}/gh-`)).toBe(true);
+      expect(existsSync(configDir)).toBe(false);
+      expect(readdirSync(join(work, 'gh'))).toEqual([]);
+      expect(readFileSync(join(marks, 'collector-wrote'), 'utf8')).toBe('mutated');
+      expect(readFileSync(join(marks, 'token-present'), 'utf8')).toBe('present');
+    },
+  );
+
+  it('reads hosts.yml once and still stages those bytes if a later open would fail', async () => {
+    const stored = scratch();
+    writeFileSync(join(stored, 'hosts.yml'), HOSTS);
+    const log = join(scratch(), 'probe.json');
+    const gh = fakeGh(scratch(), stored, log);
+    fsFail.hostsPath = join(realpathSync(stored), 'hosts.yml');
+    fsFail.failHostsOpenAfter = 1;
+    await expect(
+      storedGhAccessToken(
+        gh,
+        { gh },
+        { PATH: process.env.PATH, GH_CONFIG_DIR: stored, HOME: scratch() },
+        null,
+        workDir(),
+      ),
+    ).resolves.toBe(TOKEN);
+    expect(fsFail.hostsOpens).toBe(1);
+    const probe = JSON.parse(readFileSync(log, 'utf8')) as {
+      matchesSource: boolean;
+      hosts: string;
+    };
+    expect(probe.matchesSource).toBe(true);
+    expect(probe.hosts).toBe(HOSTS);
+  });
+
+  it('returns no token when extraction fails and never surfaces gh stdout or stderr', async () => {
+    const stored = scratch();
+    writeFileSync(join(stored, 'hosts.yml'), HOSTS);
+    const log = join(scratch(), 'probe.json');
+    const gh = fakeGh(scratch(), stored, log, {
+      tokenStdout: `${TOKEN}\n`,
+      tokenStderr: `failed while holding ${TOKEN}\n`,
+      tokenExit: 1,
+    });
+    const work = workDir();
+    await expect(
+      storedGhAccessToken(
+        gh,
+        { gh },
+        { PATH: process.env.PATH, GH_CONFIG_DIR: stored, HOME: scratch() },
+        null,
+        work,
+      ),
+    ).resolves.toBeUndefined();
+    expect(readdirSync(work).filter((name) => name.startsWith('gh-login-'))).toEqual([]);
+    expect(readdirSync(stored)).toEqual(['hosts.yml']);
+  });
+
+  it.each([
+    ['malformed JSON', `{"oauth_token":"${TOKEN}"}\n`],
+    ['embedded whitespace', `${TOKEN} extra\n`],
+    ['oversized', `${'a'.repeat(5000)}\n`],
+  ])('rejects %s gh auth token output', async (_label, tokenStdout) => {
+    const stored = scratch();
+    writeFileSync(join(stored, 'hosts.yml'), HOSTS);
+    const log = join(scratch(), 'probe.json');
+    const gh = fakeGh(scratch(), stored, log, { tokenStdout });
+    const work = workDir();
+    await expect(
+      storedGhAccessToken(
+        gh,
+        { gh },
+        { PATH: process.env.PATH, GH_CONFIG_DIR: stored, HOME: scratch() },
+        null,
+        work,
+      ),
+    ).resolves.toBeUndefined();
+    expect(readdirSync(work).filter((name) => name.startsWith('gh-login-'))).toEqual([]);
+  });
+
+  it('refuses an oversized hosts.yml and never starts extraction', async () => {
+    const stored = scratch();
+    writeFileSync(join(stored, 'hosts.yml'), `${HOSTS}${'x'.repeat(70 * 1024)}`);
+    const log = join(scratch(), 'probe.json');
+    const gh = fakeGh(scratch(), stored, log);
+    await expect(
+      storedGhAccessToken(
+        gh,
+        { gh },
+        { PATH: process.env.PATH, GH_CONFIG_DIR: stored, HOME: scratch() },
+        null,
+        workDir(),
+      ),
+    ).resolves.toBeUndefined();
+    expect(existsSync(log)).toBe(false);
+  });
+
+  it('cleans up a staging directory when the staged write is interrupted', async () => {
+    const stored = scratch();
+    writeFileSync(join(stored, 'hosts.yml'), HOSTS);
+    const log = join(scratch(), 'probe.json');
+    const gh = fakeGh(scratch(), stored, log);
+    const work = workDir();
+    fsFail.stagingWrite = true;
+    await expect(
+      storedGhAccessToken(
+        gh,
+        { gh },
+        { PATH: process.env.PATH, GH_CONFIG_DIR: stored, HOME: scratch() },
+        null,
+        work,
+      ),
+    ).resolves.toBeUndefined();
+    expect(existsSync(log)).toBe(false);
+    expect(readdirSync(work).filter((name) => name.startsWith('gh-login-'))).toEqual([]);
+    expect(readdirSync(stored)).toEqual(['hosts.yml']);
+  });
+
+  it('refuses an older gh that lacks --no-refresh and never falls back to a refresh-capable read', async () => {
+    const stored = scratch();
+    writeFileSync(join(stored, 'hosts.yml'), HOSTS);
+    const log = join(scratch(), 'probe.json');
+    const gh = fakeGh(scratch(), stored, log, {
+      help: 'FLAGS\n  -h, --hostname string   The hostname of the GitHub instance authenticated with\n',
+    });
+    const work = workDir();
+    await expect(
+      storedGhAccessToken(
+        gh,
+        { gh },
+        { PATH: process.env.PATH, GH_CONFIG_DIR: stored, HOME: scratch() },
+        null,
+        work,
+      ),
+    ).rejects.toThrow(GH_STORED_LOGIN_UNSUPPORTED);
+    expect(existsSync(log)).toBe(false);
+    expect(existsSync(join(stored, 'exposed'))).toBe(false);
+    expect(existsSync(join(stored, 'refreshed'))).toBe(false);
+    expect(readdirSync(work).filter((name) => name.startsWith('gh-login-'))).toEqual([]);
+    expect(readdirSync(stored)).toEqual(['hosts.yml']);
+  });
+
+  it('surfaces the unsupported-cli diagnostic from collector gh without using the stored directory', async () => {
+    const home = scratch();
+    const stored = scratch();
+    writeFileSync(join(stored, 'hosts.yml'), HOSTS);
+    const log = join(scratch(), 'probe.json');
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('GH_CONFIG_DIR', stored);
+    vi.stubEnv('GH_TOKEN', '');
+    vi.stubEnv('GITHUB_TOKEN', '');
+    vi.stubEnv(
+      'WATCHMAN_GH_BIN',
+      fakeGh(scratch(), stored, log, {
+        help: 'FLAGS\n  -h, --hostname string   The hostname of the GitHub instance authenticated with\n',
+      }),
+    );
+    resetEffortTools();
+    await expect(command('gh', QUERY, scratch())).rejects.toThrow(GH_STORED_LOGIN_UNSUPPORTED);
+    expect(existsSync(join(stored, 'exposed'))).toBe(false);
+    expect(existsSync(join(stored, 'mutated'))).toBe(false);
+    expect(readdirSync(stored)).toEqual(['hosts.yml']);
+  });
+
+  it('does not leak the stored token to stderr when NODE_DEBUG=child_process', async () => {
+    const home = scratch();
+    const stored = scratch();
+    writeFileSync(join(stored, 'hosts.yml'), HOSTS);
+    const log = join(scratch(), 'probe.json');
+    const gh = fakeGh(scratch(), stored, log);
+    const cwd = scratch();
+    const loaderDir = scratch();
+    const stub = fileURLToPath(new URL('../../test/server-only-stub.ts', import.meta.url));
+    const runtime = fileURLToPath(new URL('./runtime.ts', import.meta.url));
+    const loader = join(loaderDir, 'server-only-loader.mjs');
+    writeFileSync(
+      loader,
+      `export async function resolve(specifier, context, nextResolve) {
+  if (specifier === 'server-only') return { shortCircuit: true, url: ${JSON.stringify(pathToFileURL(stub).href)} };
+  return nextResolve(specifier, context);
+}
+`,
+    );
+    const script = join(loaderDir, 'run.mjs');
+    writeFileSync(
+      script,
+      `import { register } from 'node:module';
+import { pathToFileURL } from 'node:url';
+register(${JSON.stringify(pathToFileURL(loader).href)}, pathToFileURL('./'));
+const { command, resetEffortTools } = await import(${JSON.stringify(pathToFileURL(runtime).href)});
+await command('gh', ${JSON.stringify(QUERY)}, ${JSON.stringify(cwd)});
+resetEffortTools();
+`,
+    );
+    const child = spawnSync(process.execPath, ['--experimental-strip-types', script], {
+      encoding: 'utf8',
+      env: {
+        NODE_ENV: 'test',
+        NODE_DEBUG: 'child_process',
+        PATH: process.env.PATH,
+        HOME: home,
+        GH_CONFIG_DIR: stored,
+        GH_TOKEN: '',
+        GITHUB_TOKEN: '',
+        WATCHMAN_GH_BIN: gh,
+      },
+    });
+    const diagnostic = `${child.stderr ?? ''}\n${child.stdout ?? ''}`;
+    expect(child.status).toBe(0);
+    expect(diagnostic.includes('CHILD_PROCESS')).toBe(true);
+    expect(diagnostic.includes(TOKEN)).toBe(false);
+    expect(readFileSync(join(stored, 'hosts.yml'), 'utf8')).toBe(HOSTS);
+    expect(readdirSync(stored)).toEqual(['hosts.yml']);
+  });
+
+  it('isolates concurrent collector invocations in private config directories and cleans them up', async () => {
+    const home = scratch();
+    const stored = scratch();
+    writeFileSync(join(stored, 'hosts.yml'), HOSTS);
+    const log = join(scratch(), 'concurrent.jsonl');
+    const barrier = scratch();
+    const ghDir = scratch();
+    const gh = join(ghDir, 'gh-fixture');
+    writeFileSync(
+      gh,
+      `#!/bin/sh
+stored=${JSON.stringify(stored)}
+log=${JSON.stringify(log)}
+barrier=${JSON.stringify(barrier)}
+if [ "$1" = auth ] && [ "$2" = token ]; then
+  case " $* " in
+    *" --help "*|*" -h "*)
+      printf '%s\\n' 'FLAGS' '      --no-refresh[=true|false]   Do not automatically refresh an expired token'
+      exit 0
+      ;;
+  esac
+  case " $* " in
+    *" --no-refresh "*) ;;
+    *) printf 'refresh-capable token read\\n' >&2; exit 1 ;;
+  esac
+  if [ ! -f "$GH_CONFIG_DIR/hosts.yml" ]; then
+    printf 'missing staged hosts.yml\\n' >&2
+    exit 1
+  fi
+  printf '%s\\n' ${JSON.stringify(TOKEN)}
+  exit 0
+fi
+node -e 'const fs=require("fs");const dir=process.argv[1];const log=process.argv[2];const barrier=process.argv[3];const token=process.argv[4];const d=fs.lstatSync(dir);const hostsPath=dir+"/hosts.yml";const h=fs.lstatSync(hostsPath);const hosts=fs.readFileSync(hostsPath,"utf8");fs.writeFileSync(barrier+"/"+process.pid, "ready");const start=Date.now();while(fs.readdirSync(barrier).length<2 && Date.now()-start<5000){Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20);}const again=fs.readFileSync(hostsPath,"utf8");fs.appendFileSync(log, JSON.stringify({dir,dirMode:d.mode&511,hostsMode:h.mode&511,hosts,stable:again===hosts,hasToken:hosts.includes(token)})+"\\n");' "$GH_CONFIG_DIR" "$log" "$barrier" ${JSON.stringify(TOKEN)}
+printf '%s' '{"data":{}}'
+`,
+    );
+    chmodSync(gh, 0o755);
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('GH_CONFIG_DIR', stored);
+    vi.stubEnv('GH_TOKEN', '');
+    vi.stubEnv('GITHUB_TOKEN', '');
+    vi.stubEnv('WATCHMAN_GH_BIN', gh);
+    resetEffortTools();
+    await Promise.all([command('gh', QUERY, scratch()), command('gh', QUERY, scratch())]);
+    const work = effortWorkDirectory()!;
+    const records = readFileSync(log, 'utf8')
+      .trim()
+      .split('\n')
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            dir: string;
+            dirMode: number;
+            hostsMode: number;
+            hosts: string;
+            stable: boolean;
+            hasToken: boolean;
+          },
+      );
+    expect(records).toHaveLength(2);
+    expect(records[0]?.dir).not.toBe(records[1]?.dir);
+    for (const record of records) {
+      expect(record.dir.startsWith(`${work}/gh-`)).toBe(true);
+      expect(record.dir).not.toBe(join(work, 'gh'));
+      expect(record.dirMode).toBe(0o700);
+      expect(record.hostsMode).toBe(0o600);
+      expect(record.hasToken).toBe(true);
+      expect(record.stable).toBe(true);
+      expect(record.hosts).toContain(TOKEN);
+      expect(existsSync(record.dir)).toBe(false);
+    }
+    expect(readdirSync(work).filter((name) => name.startsWith('gh-'))).toEqual([]);
+    expect(readdirSync(join(work, 'gh'))).toEqual([]);
+    expect(readFileSync(join(stored, 'hosts.yml'), 'utf8')).toBe(HOSTS);
+    expect(readdirSync(stored)).toEqual(['hosts.yml']);
+  });
 });
 
 describe('efforts work directory', () => {

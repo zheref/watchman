@@ -44,10 +44,19 @@ export type AttentionSection = z.infer<typeof attentionSectionSchema>;
 
 // --- Flow ----------------------------------------------------------------------------------------
 
+/** Nen delivery modes a repository may declare in `nen/workflow.json` → `lifecycle.mode`. */
+export const LIFECYCLE_MODES = ['mvp-solo', 'mvp-local', 'production'] as const;
+export type LifecycleMode = (typeof LIFECYCLE_MODES)[number];
+
 export const flowProjectSchema = z.strictObject({
   project: label,
   open_prs: count,
   open_issues: count,
+  /**
+   * The repository's nen `lifecycle.mode` when the collector read one. Optional so snapshots
+   * written before this field still parse; Flow treats an omitted value as `production`.
+   */
+  lifecycle_mode: z.enum(LIFECYCLE_MODES).optional(),
   ...provenanceShape,
 });
 export type FlowProject = z.infer<typeof flowProjectSchema>;

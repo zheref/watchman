@@ -33,6 +33,7 @@ interface Example {
 }
 
 export const EXAMPLES: readonly Example[] = [
+  { id: 'watchman_summary', tool: 'watchman_summary', arguments: {}, data: 'fixture' },
   {
     id: 'get_attention',
     tool: 'get_attention',

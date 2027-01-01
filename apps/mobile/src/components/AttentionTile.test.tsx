@@ -5,7 +5,7 @@ import manualOnly from '@watchman/core/fixtures/synthetic/manual-only.json';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { AccessibilityInfo, Linking } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { attentionTile, attentionTileFromJson, tileLabel } from '../lib/attention-view';
+import { attentionTile, attentionTileFromJson, rowMeta, tileLabel } from '../lib/attention-view';
 import { loadAttentionTile } from '../lib/load-attention';
 import { LINK_FAILED_MESSAGE } from '../lib/open-link';
 import { COLORS } from '../theme';
@@ -61,6 +61,29 @@ describe('the value state, from the bundled synthetic fixture', () => {
       expect(within(link).getByText(`opens ${item.host} ›`)).toBeDefined();
       // The rank numeral is already in the row's name, so it is hidden from the screen reader.
       expect(within(link).getByText(String(item.rank)).getAttribute('aria-hidden')).toBe('true');
+    }
+  });
+
+  it('shows a due date on a row that has due_at, and names it in the accessible label', () => {
+    render(<AttentionTile view={view} />);
+    const due = view.items.find((item) => item.id === 'lighthouse-decision-2');
+    if (due === undefined) throw new Error('the fixture has a due item');
+    expect(due.dueLabel).toBe('2026-01-14 20:00 UTC');
+    expect(due.accessibilityLabel).toContain('due 2026-01-14 20:00 UTC');
+    const link = screen.getByRole('link', { name: due.accessibilityLabel });
+    expect(within(link).getByText(rowMeta(due))).toBeDefined();
+    expect(within(link).getByText(/due 2026-01-14 20:00 UTC/)).toBeDefined();
+  });
+
+  it('adds no due text when an item has no due_at', () => {
+    render(<AttentionTile view={view} />);
+    const withoutDue = view.items.filter((item) => item.dueLabel === null);
+    expect(withoutDue.length).toBeGreaterThan(0);
+    for (const item of withoutDue) {
+      const link = screen.getByRole('link', { name: item.accessibilityLabel });
+      expect(within(link).getByText(rowMeta(item))).toBeDefined();
+      expect(within(link).queryByText(/\bdue\b/)).toBeNull();
+      expect(item.accessibilityLabel).not.toMatch(/\bdue\b/);
     }
   });
 

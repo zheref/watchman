@@ -35,7 +35,12 @@ export type Candidate = Stamp & {
   waiting_since: string;
   due_at?: string;
 };
-export type FlowProject = Stamp & { project: string; open_prs: number; open_issues: number };
+export type FlowProject = Stamp & {
+  project: string;
+  open_prs: number;
+  open_issues: number;
+  lifecycle_mode?: 'mvp-solo' | 'mvp-local' | 'production';
+};
 export type WorkItem = Stamp & {
   id: string;
   project: string;
@@ -577,7 +582,13 @@ const candidateField = record({
   due_at: optional(iso),
   ...provenance,
 });
-const projectField = record({ project: label, open_prs: count, open_issues: count, ...provenance });
+const projectField = record({
+  project: label,
+  open_prs: count,
+  open_issues: count,
+  lifecycle_mode: optional(oneOf(['mvp-solo', 'mvp-local', 'production'])),
+  ...provenance,
+});
 const workItemField = record({
   id: label,
   project: label,

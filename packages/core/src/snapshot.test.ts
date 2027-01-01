@@ -131,6 +131,30 @@ describe('parseSnapshot', () => {
     }
   });
 
+  it('accepts an optional lifecycle_mode and keeps older flow projects valid', () => {
+    const project = {
+      project: 'Project Alpha',
+      open_prs: 1,
+      open_issues: 0,
+      source: 'synthetic',
+      as_of: AS_OF,
+    };
+    const withFlow = (projects: unknown[]) => ({
+      ...emptySnapshot(),
+      flow: {
+        state: 'value',
+        source: 'synthetic',
+        as_of: AS_OF,
+        projects,
+        work_items: [],
+        board: { state: 'no_data', reason: 'none', source: 'synthetic', as_of: AS_OF },
+      },
+    });
+    expect(parseSnapshot(withFlow([project])).ok).toBe(true);
+    expect(parseSnapshot(withFlow([{ ...project, lifecycle_mode: 'mvp-solo' }])).ok).toBe(true);
+    expect(parseSnapshot(withFlow([{ ...project, lifecycle_mode: 'mvp-vibe' }])).ok).toBe(false);
+  });
+
   it('refuses a metric name outside the sixteen', () => {
     const result = parseSnapshot({
       ...emptySnapshot(),

@@ -50,6 +50,11 @@ export interface AttentionItemView {
   kindLabel: string;
   /** `3d`, `30h`. */
   waited: string;
+  /**
+   * `2026-01-14 20:00 UTC` when the item has a `due_at`, formatted with core `formatAsOf`;
+   * `null` when it has none, so the row never prints a placeholder.
+   */
+  dueLabel: string | null;
   /** The deep link, opened with `Linking.openURL`. */
   url: string;
   /** What the link opens, for its visible text: the host, or `another site` if it cannot be read. */
@@ -57,6 +62,15 @@ export interface AttentionItemView {
   stamp: StampView;
   /** One sentence a screen reader says for the whole row. */
   accessibilityLabel: string;
+}
+
+/**
+ * "Needs your decision · Demo Lighthouse · waiting 6h · due 2026-01-14 20:00 UTC": the metadata
+ * line under a row title. A due date is appended only when the item has one.
+ */
+export function rowMeta(item: AttentionItemView): string {
+  const due = item.dueLabel === null ? '' : ` · due ${item.dueLabel}`;
+  return `${item.kindLabel} · ${item.project} · waiting ${item.waited}${due}`;
 }
 
 export type AttentionTileView =
@@ -119,6 +133,8 @@ export function attentionTile(
     const waited = waitedLabel(item.waited_hours);
     const kindLabel = KIND_LABEL[item.kind];
     const stamp = stampOf(item);
+    const dueLabel = item.due_at === undefined ? null : formatAsOf(item.due_at);
+    const dueSpoken = dueLabel === null ? '' : `, due ${dueLabel}`;
     return {
       id: item.id,
       rank: index + 1,
@@ -126,11 +142,12 @@ export function attentionTile(
       project: item.project,
       kindLabel,
       waited,
+      dueLabel,
       url: item.url,
       host: linkDestination(item.url),
       stamp,
       accessibilityLabel:
-        `Number ${index + 1}: ${item.title}. ${kindLabel}, ${item.project}, waiting ${waited}. ` +
+        `Number ${index + 1}: ${item.title}. ${kindLabel}, ${item.project}, waiting ${waited}${dueSpoken}. ` +
         `Source ${stamp.source}, as of ${stamp.asOfLabel}${stamp.manual ? ', entered by hand' : ''}.`,
     };
   });

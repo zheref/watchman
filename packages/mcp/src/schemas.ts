@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   ATTENTION_KINDS,
+  LIFECYCLE_MODES,
   MAX_WINDOW_DAYS,
   METRIC_NAMES,
   WINDOW_PATTERN,
@@ -11,7 +12,7 @@ import {
 } from '@watchman/core';
 
 /**
- * The input and output schemas of the four tools. They are what the server advertises in
+ * The input and output schemas of the tools. They are what the server advertises in
  * `tools/list` (the SDK converts them to JSON Schema) and what it validates every call and every
  * result against, so CONTRACT.md, which is generated from that advertisement, cannot drift.
  *
@@ -185,7 +186,17 @@ export const flowOutputSchema = z.strictObject({
       ...provenance,
       totals: z.strictObject({ open_prs: count, open_issues: count, projects: count }),
       projects: z.array(
-        z.strictObject({ project: text, open_prs: count, open_issues: count, ...provenance }),
+        z.strictObject({
+          project: text,
+          open_prs: count,
+          open_issues: count,
+          lifecycle_mode: z
+            .enum(LIFECYCLE_MODES)
+            .describe(
+              'Resolved nen lifecycle.mode: mvp-solo (Gon), mvp-local (Killua), or production (Kurapika). An omitted snapshot value is production.',
+            ),
+          ...provenance,
+        }),
       ),
       throughput: z
         .strictObject({
@@ -325,3 +336,105 @@ export const metricsOutputSchema = z.strictObject({
   ]),
 });
 export type MetricsOutput = z.infer<typeof metricsOutputSchema>;
+
+// --- watchman_summary ----------------------------------------------------------------------------
+
+const summaryAttention = z.discriminatedUnion('state', [
+  z.strictObject({
+    state: z.literal('value'),
+    ...provenance,
+    waiting: count.describe('Eligible items waiting on the owner after the filter.'),
+    top: z
+      .strictObject({
+        title: text,
+        score: z.int().min(1).max(25).describe('value × urgency of the highest-ranked item.'),
+      })
+      .optional()
+      .describe('The highest-ranked waiting item, when any item is eligible.'),
+  }),
+  noData,
+]);
+
+const summaryFlow = z.discriminatedUnion('state', [
+  z.strictObject({
+    state: z.literal('value'),
+    ...provenance,
+    done_this_week: count.describe('Items completed this week; weeks start Monday, owner time.'),
+    done_last_week: count,
+    delta: z.int().describe('done_this_week minus done_last_week.'),
+    open_prs: count,
+    open_issues: count,
+    stale_count: count.describe('Open items not updated for more than 3 days.'),
+  }),
+  noData,
+]);
+
+const summarySpendTotal = z.discriminatedUnion('state', [
+  z.strictObject({
+    state: z.literal('value'),
+    usd: z.number().nonnegative(),
+    cop: z.number().nonnegative(),
+    partial: z.boolean(),
+    missing: z.array(text).describe('Providers with no cost reading for the month.'),
+    ...provenance,
+  }),
+  noData,
+]);
+
+const summarySpend = z.discriminatedUnion('state', [
+  z.strictObject({
+    state: z.literal('value'),
+    ...provenance,
+    month: z.string().describe('The current month in owner time, YYYY-MM.'),
+    total: summarySpendTotal.describe("The month's cost over every provider that reported one."),
+    quota: z
+      .strictObject({
+        reported: count.describe('Providers with a quota reading.'),
+        exceeded: count.describe('Providers whose quota is already over its limit.'),
+        highest: z
+          .strictObject({
+            id: text,
+            label: text,
+            percent: z.int().nonnegative(),
+            resets_in: text.describe('Countdown to that reset, e.g. 4d 9h.'),
+          })
+          .optional()
+          .describe('The provider with the highest quota percent, when any quota is reported.'),
+      })
+      .describe('Headline quota state across providers.'),
+  }),
+  noData,
+]);
+
+const summaryMetrics = z.discriminatedUnion('state', [
+  z.strictObject({
+    state: z.literal('value'),
+    ...provenance,
+    reported: count.describe('Metric cells that hold a value.'),
+    total: count.describe('Metric cells in view: sixteen per project.'),
+    primary: z
+      .strictObject({
+        project: text,
+        name: z.enum(METRIC_NAMES),
+        latest: z.number(),
+        delta: z.number().nullable(),
+      })
+      .optional()
+      .describe('The first reported metric in canonical order, when any cell holds a value.'),
+  }),
+  noData,
+]);
+
+export const summaryOutputSchema = z.strictObject({
+  ...envelope,
+  source: text.describe('Combined source of the four sections this overview reports.'),
+  as_of: isoDateTime.describe('Oldest as_of among the four sections.'),
+  gaps: envelope.gaps.describe(
+    'Sources that feed any of the four sections but failed or had no data: a section may be partial.',
+  ),
+  attention: summaryAttention,
+  flow: summaryFlow,
+  spend: summarySpend,
+  metrics: summaryMetrics,
+});
+export type SummaryOutput = z.infer<typeof summaryOutputSchema>;

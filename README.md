@@ -324,7 +324,7 @@ those figures. Deploys build from source, without the variable.
 
 ## Running on your LAN
 
-Use a stable checkout on a Mac with Node 24, npm 11 and a signed-in GitHub CLI.
+Use a stable checkout on a Mac with Node 24, npm 11 and a signed-in GitHub CLI 2.103.0 or later.
 The LAN wrapper protects the entire dashboard, including assets, with HTTP Basic authentication.
 Use HTTPS for access from other devices on your private network. Keep the LAN ports off
 the public internet and use a password unique to Watchman.

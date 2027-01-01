@@ -25,8 +25,13 @@ limits note length. Links come from verified GitHub repository references only.
 Almighty discovers repositories from the GitHub CLI's authenticated catalog and Git origins
 under `~/Code`. When the server's environment sets `GH_TOKEN` (or `GITHUB_TOKEN`), the GitHub CLI
 authenticates only with that token, against an empty private configuration directory, so a
-dashboard read never refreshes or rewrites the stored `gh` login. Without a token it keeps
-using the stored `gh` login. Matching ignores case. The current default families are:
+dashboard read never refreshes or rewrites the stored `gh` login. Without a token it reads the
+current stored access token with `gh auth token --no-refresh` from a private staging copy, then
+runs each collector `gh` invocation against its own private configuration directory that holds
+only that access token. GitHub CLI 2.103.0 or later is required for that stored-login path; an
+older CLI is refused with a sanitized diagnostic that appears in GitHub source health, and is
+never handed the stored login, which could refresh it. Matching
+ignores case. The current default families are:
 
 | Family     | Repositories and discovery                                                                                                      |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------- |
