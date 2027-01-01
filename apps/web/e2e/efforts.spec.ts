@@ -79,6 +79,55 @@ test('effort panorama filters, sorts, and preserves dashboard access', async ({ 
   await expect(page).toHaveURL('/efforts');
 });
 
+test('reset filters restores defaults and recovers from a zero-match search', async ({ page }) => {
+  await page.route('**/api/efforts**', (route) => route.fulfill({ json: snapshot }));
+  await page.goto('/efforts');
+  await expect(page.getByText('Review the engine')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Reset filters' })).toHaveCount(0);
+
+  await page.getByLabel('Search efforts').fill('no-such-effort');
+  await expect(page.getByText('No efforts match the current filters.')).toBeVisible();
+  const resets = page.getByRole('button', { name: 'Reset filters' });
+  await expect(resets).toHaveCount(2);
+  await expect(resets.first()).toHaveAttribute('type', 'button');
+  await resets.first().focus();
+  await expect(resets.first()).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByLabel('Search efforts')).toHaveValue('');
+  await expect(page.getByLabel('Filter status')).toHaveValue('active');
+  await expect(page.getByLabel('Filter type')).toHaveValue('all');
+  await expect(page.getByRole('button', { name: 'Stale · 1' })).toHaveAttribute(
+    'aria-pressed',
+    'false',
+  );
+  await expect(page.getByRole('button', { name: 'Tools' })).toHaveAttribute(
+    'aria-pressed',
+    'false',
+  );
+  await expect(page.getByText('Review the engine')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Reset filters' })).toHaveCount(0);
+
+  await page.getByLabel('Search efforts').fill('Review');
+  await page.getByLabel('Filter status').selectOption('all');
+  await page.getByLabel('Filter type').selectOption('pull-request');
+  await page.getByRole('button', { name: 'Stale · 1' }).click();
+  await page.getByRole('button', { name: 'Tools' }).click();
+  await expect(page.getByRole('button', { name: 'Reset filters' })).toHaveCount(1);
+  await page.getByRole('button', { name: 'Reset filters' }).click();
+  await expect(page.getByLabel('Filter status')).toHaveValue('active');
+  await expect(page.getByLabel('Filter type')).toHaveValue('all');
+  await expect(page.getByRole('button', { name: 'Stale · 1' })).toHaveAttribute(
+    'aria-pressed',
+    'false',
+  );
+  await expect(page.getByRole('button', { name: 'Tools' })).toHaveAttribute(
+    'aria-pressed',
+    'false',
+  );
+  await expect(page.getByText('Review the engine')).toBeVisible();
+  await expect(page.getByText('Build the shell')).toBeVisible();
+});
+
 test('mobile panorama and history remain usable', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   let older = false;
