@@ -292,11 +292,11 @@ control anywhere.
   prerendered page. Pages rendered later at runtime are covered by the source-side guards
   (`server-only`, `src/server/boundary.test.ts`) and by messages that carry file names and error
   codes only.
-- **Checks in a browser (local, not CI).** `npm run build && npm run e2e --workspace @watchman/web`
+- **Checks in a browser.** `npm run build && npm run e2e --workspace @watchman/web`
   runs Playwright against the production build on the installed Chrome: the four tiles, every
   Attention deep link, each drill-down and the way back, no sideways scrolling at 390 px and
   1440 px (with screenshots), keyboard layout customisation kept across a reload with no flash,
-  and home-view timings.
+  and home-view timings. CI installs Playwright Chromium and runs the same suite after the build.
 
 ### Deploying (owner only)
 
@@ -524,7 +524,8 @@ npm test            # Vitest across packages/*, apps/web, apps/mobile and artifa
 npm run build       # production build of apps/web, and an Expo export of apps/mobile
 ```
 
-CI runs the same commands on every pull request and on pushes to `main`. The web build needs
+CI runs the same commands on every pull request and on pushes to `main`, then the production
+gateway proof and Playwright e2e. The web build needs
 network access: the layout self-hosts Open Sans (the Segoe-like fallback) through
 `next/font/google` at build time. The mobile build is `expo export` for iOS and Android: it bundles
 the app headless (no simulator, Xcode, Android Studio or account needed) and writes `apps/mobile/dist/`,
