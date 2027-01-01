@@ -1,9 +1,9 @@
 import { defineConfig } from '@playwright/test';
 
 /**
- * End-to-end checks against the PRODUCTION build (`next start`), run locally and on demand:
- * `npm run build && npm run e2e --workspace @watchman/web`. Not part of CI (CI runs lint,
- * typecheck, unit tests and the build). It uses the installed Google Chrome (`channel: chrome`),
+ * End-to-end checks against the PRODUCTION build (`next start`):
+ * `npm run build && npm run e2e --workspace @watchman/web`. CI installs Playwright Chromium and
+ * sets `PW_CHANNEL=chromium`. Locally it uses the installed Google Chrome (`channel: chrome`),
  * so nothing is downloaded; set `PW_CHANNEL=chromium` to use Playwright's own build instead.
  * `WATCHMAN_SNAPSHOT_DIR` is cleared for the server, so it always serves the synthetic fixture.
  */

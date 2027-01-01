@@ -87,6 +87,11 @@ const subject = 'private local commit subject';
 // A private ref name: shown on loopback, replaced by a generated label for shared viewers.
 const privateRef = 'feature/nightjar-private-ref';
 const sessionProse = 'private session transcript prose';
+const issueTitle = 'Populate the gateway GitHub fixture';
+const pullTitle = 'Run Playwright checks in CI';
+const issueNumber = 33;
+const pullNumber = 34;
+const githubHeadOid = 'ab'.repeat(20);
 const ENV_KEYS = [
   'HOME',
   'WATCHMAN_EFFORT_CODE_ROOT',
@@ -191,9 +196,107 @@ beforeAll(async () => {
       },
     },
   ]);
+  const pageInfo = { endCursor: null, hasNextPage: false };
+  const page = (nodes: unknown[]) => ({ page: { nodes, pageInfo } });
+  const openIssue = {
+    number: issueNumber,
+    title: issueTitle,
+    state: 'OPEN',
+    updatedAt: at,
+    createdAt: at,
+    labels: { nodes: [{ name: 'stage/in-progress' }] },
+    comments: { nodes: [{ bodyText: 'Fixture issue is ready for review', createdAt: at }] },
+    assignees: { totalCount: 1 },
+  };
+  const openPull = {
+    number: pullNumber,
+    title: pullTitle,
+    state: 'OPEN',
+    updatedAt: at,
+    createdAt: at,
+    labels: { nodes: [] },
+    comments: { nodes: [] },
+    isDraft: false,
+    headRefName: privateRef,
+    headRefOid: githubHeadOid,
+    headRepository: { nameWithOwner: 'example/watchman' },
+    reviews: { nodes: [] },
+    closingIssuesReferences: {
+      nodes: [{ number: issueNumber, repository: { nameWithOwner: 'example/watchman' } }],
+      pageInfo,
+    },
+    mergeStateStatus: 'UNSTABLE',
+  };
+  const openEfforts = JSON.stringify({ data: { r0: page([openIssue]), r1: page([openPull]) } });
+  const closedEfforts = JSON.stringify({ data: { r0: page([]), r1: page([]) } });
+  const openPulls = JSON.stringify({ data: { r0: page([openPull]) } });
+  const closedPulls = JSON.stringify({ data: { r0: page([]) } });
+  // Older than the local checkout so the privileged branch note stays the private commit subject.
+  const remoteCommitted = new Date(Date.parse(at) - 60_000).toISOString();
+  const branches = JSON.stringify({
+    data: {
+      r0: {
+        defaultBranchRef: { name: 'main' },
+        page: {
+          nodes: [
+            {
+              name: 'main',
+              target: {
+                oid: 'cd'.repeat(20),
+                committedDate: remoteCommitted,
+                messageHeadline: 'initial',
+              },
+              associatedPullRequests: { nodes: [] },
+            },
+            {
+              name: privateRef,
+              target: {
+                oid: githubHeadOid,
+                committedDate: remoteCommitted,
+                messageHeadline: 'gateway fixture branch',
+              },
+              associatedPullRequests: {
+                nodes: [
+                  {
+                    number: pullNumber,
+                    state: 'OPEN',
+                    isDraft: false,
+                    mergeStateStatus: 'UNSTABLE',
+                    updatedAt: at,
+                    headRefOid: githubHeadOid,
+                    headRefName: privateRef,
+                    headRepository: { nameWithOwner: 'example/watchman' },
+                    repository: { nameWithOwner: 'example/watchman' },
+                    labels: { nodes: [] },
+                  },
+                ],
+              },
+            },
+          ],
+          pageInfo,
+        },
+      },
+    },
+  });
   const gh = await executable(
     'gh',
-    `case "$*" in\n  *viewer*) printf '%s' ${sh(viewer)} ;;\n  *) printf '%s' '{"data":{}}' ;;\nesac`,
+    [
+      'case "$*" in',
+      `  *viewer*) printf '%s' ${sh(viewer)} ;;`,
+      `  *page:refs*) printf '%s' ${sh(branches)} ;;`,
+      '  *page:issues*)',
+      '    case "$*" in',
+      `      *states:\\[CLOSED*) printf '%s' ${sh(closedEfforts)} ;;`,
+      `      *) printf '%s' ${sh(openEfforts)} ;;`,
+      '    esac ;;',
+      '  *page:pullRequests*)',
+      '    case "$*" in',
+      `      *states:\\[CLOSED*) printf '%s' ${sh(closedPulls)} ;;`,
+      `      *) printf '%s' ${sh(openPulls)} ;;`,
+      '    esac ;;',
+      `  *) printf '%s' '{"data":{}}' ;;`,
+      'esac',
+    ].join('\n'),
   );
   const nen = await executable('nen', `printf '%s' '{"efforts":[]}'`);
 
@@ -416,6 +519,41 @@ describe.runIf(proof)('production gateway to Efforts data', () => {
         title: privateRef,
         branch: privateRef,
       });
+      expect(loopback.efforts.find(({ type }) => type === 'issue')).toMatchObject({
+        id: `issue:example/watchman:${issueNumber}`,
+        title: issueTitle,
+        number: issueNumber,
+        repository: 'example/watchman',
+        type: 'issue',
+      });
+      expect(loopback.efforts.find(({ type }) => type === 'pull-request')).toMatchObject({
+        id: `pull-request:example/watchman:${pullNumber}`,
+        title: pullTitle,
+        number: pullNumber,
+        repository: 'example/watchman',
+        type: 'pull-request',
+        branch: privateRef,
+        closingIssues: [`issue:example/watchman:${issueNumber}`],
+      });
+      expect(loopback.efforts.find(({ type }) => type === 'branch')?.links).toEqual(
+        expect.arrayContaining([
+          {
+            label: 'GitHub branch',
+            url: `https://github.com/example/watchman/tree/${privateRef.split('/').map(encodeURIComponent).join('/')}`,
+          },
+        ]),
+      );
+      expect(privileged.body).toContain(issueTitle);
+      expect(privileged.body).toContain(pullTitle);
+      expect(loopback.health.find(({ source }) => source === 'GitHub open')?.status).toBe(
+        'healthy',
+      );
+      expect(loopback.health.find(({ source }) => source === 'GitHub recent history')?.status).toBe(
+        'healthy',
+      );
+      expect(loopback.health.find(({ source }) => source === 'GitHub branches')?.status).toBe(
+        'healthy',
+      );
       const session = loopback.efforts.find(({ type }) => type === 'session');
       expect(session).toMatchObject({
         id: `session:codex:${sessionId}`,
@@ -445,6 +583,23 @@ describe.runIf(proof)('production gateway to Efforts data', () => {
           branch: 'branch 1',
         });
         expect(lanBranch?.note).toBeUndefined();
+        expect(lan.efforts.find(({ type }) => type === 'issue')).toMatchObject({
+          id: `issue:example/watchman:${issueNumber}`,
+          title: `example/watchman #${issueNumber}`,
+          number: issueNumber,
+          repository: 'example/watchman',
+          type: 'issue',
+        });
+        expect(lan.efforts.find(({ type }) => type === 'pull-request')).toMatchObject({
+          id: `pull-request:example/watchman:${pullNumber}`,
+          title: `example/watchman #${pullNumber}`,
+          number: pullNumber,
+          repository: 'example/watchman',
+          type: 'pull-request',
+          branch: 'branch 1',
+        });
+        expect(shared.body).not.toContain(issueTitle);
+        expect(shared.body).not.toContain(pullTitle);
         for (const secret of [
           subject,
           sessionId,
