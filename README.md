@@ -44,14 +44,14 @@ read-only MCP server (see [The MCP server](#the-mcp-server)), and the Expo app's
 This is one npm-workspaces monorepo (npm only: no pnpm, yarn or bun, and one root
 `package-lock.json`).
 
-| Path            | Package            | What it is                                                                                                                                        |
-| --------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `apps/web`      | `@watchman/web`    | Next.js (App Router, TypeScript): the dashboard (home, four drill-downs) on the Chakra UI v3 Metro theme; `/theme` previews the primitives.       |
-| `apps/mobile`   | `@watchman/mobile` | Expo (TypeScript, Expo Router): the Attention tile on a phone, from the synthetic fixture.                                                        |
-| `packages/core` | `@watchman/core`   | The versioned `Snapshot` model and its validation, the Attention ranking and Flow/Spend/Metrics helpers, source adapters and synthetic fixtures.  |
+| Path            | Package            | What it is                                                                                                                                                          |
+| --------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/web`      | `@watchman/web`    | Next.js (App Router, TypeScript): the dashboard (home, four drill-downs) on the Chakra UI v3 Metro theme; `/theme` previews the primitives.                         |
+| `apps/mobile`   | `@watchman/mobile` | Expo (TypeScript, Expo Router): the Attention tile on a phone, from the synthetic fixture.                                                                          |
+| `packages/core` | `@watchman/core`   | The versioned `Snapshot` model and its validation, the Attention ranking and Flow/Spend/Metrics helpers, source adapters and synthetic fixtures.                    |
 | `packages/mcp`  | `@watchman/mcp`    | The read-only MCP server: five tools (attention, flow, spend, metrics, watchman_summary) over the snapshot, stdio only. Its contract is `packages/mcp/CONTRACT.md`. |
-| `packages/ui`   | `@watchman/ui`     | The shared presentation layer: the words and small formatters both apps print (`KIND_LABEL`, `waitedLabel`, `linkHost`, `linkDestination`).       |
-| `artifacts`     | (not a package)    | `watchman-v0.tsx`, the single-file Claude artifact (v0), and the test that keeps it in step with `packages/core`.                                 |
+| `packages/ui`   | `@watchman/ui`     | The shared presentation layer: the words and small formatters both apps print (`KIND_LABEL`, `waitedLabel`, `linkHost`, `linkDestination`).                         |
+| `artifacts`     | (not a package)    | `watchman-v0.tsx`, the single-file Claude artifact (v0), and the test that keeps it in step with `packages/core`.                                                   |
 
 `packages/core/scripts/` holds the one Node entry point, the `npm run snapshot` command. It sits
 outside `src/` (which stays free of platform APIs, as the lint rule enforces) and has its own
