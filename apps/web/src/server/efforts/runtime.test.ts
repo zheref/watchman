@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   assertReadOnlyCommand,
@@ -264,6 +264,73 @@ describe('real collector binaries', () => {
       GH_PROMPT_DISABLED: '1',
     });
   });
+});
+
+describe('gh stored login directory', () => {
+  const tools = { gh: '/opt/homebrew/bin/gh' };
+  const workDir = '/private/watchman-efforts';
+  const cwd = '/repo/watchman';
+
+  it('resolves a relative GH_CONFIG_DIR to an absolute path when no token is set', () => {
+    const env = childEnvironment(
+      'gh',
+      tools,
+      { PATH: '/usr/bin', GH_CONFIG_DIR: 'relative/gh-config' },
+      null,
+      workDir,
+      cwd,
+    );
+    expect(env.GH_CONFIG_DIR).toBe(resolve(cwd, 'relative/gh-config'));
+    expect(isAbsolute(env.GH_CONFIG_DIR!)).toBe(true);
+    expect(env.GH_CONFIG_DIR).not.toBe(join(workDir, 'gh'));
+  });
+
+  it('preserves an absolute GH_CONFIG_DIR when no token is set', () => {
+    const stored = '/home/u/.config/gh';
+    const env = childEnvironment(
+      'gh',
+      tools,
+      { PATH: '/usr/bin', GH_CONFIG_DIR: stored },
+      null,
+      workDir,
+      cwd,
+    );
+    expect(env.GH_CONFIG_DIR).toBe(stored);
+  });
+
+  it.each(['GH_TOKEN', 'GITHUB_TOKEN'] as const)(
+    'keeps the private workDir gh directory when %s is set',
+    (tokenKey) => {
+      const env = childEnvironment(
+        'gh',
+        tools,
+        {
+          PATH: '/usr/bin',
+          GH_CONFIG_DIR: 'relative/gh-config',
+          [tokenKey]: 'placeholder-token',
+        },
+        null,
+        workDir,
+        cwd,
+      );
+      expect(env.GH_CONFIG_DIR).toBe(join(workDir, 'gh'));
+    },
+  );
+
+  it.each([undefined, '', '   '])(
+    'preserves an unset or blank GH_CONFIG_DIR (%j) when no token is set',
+    (configDir) => {
+      const env = childEnvironment(
+        'gh',
+        tools,
+        { PATH: '/usr/bin', GH_CONFIG_DIR: configDir },
+        null,
+        workDir,
+        cwd,
+      );
+      expect(env.GH_CONFIG_DIR).toBe(configDir);
+    },
+  );
 });
 
 describe('efforts work directory', () => {

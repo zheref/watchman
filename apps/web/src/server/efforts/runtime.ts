@@ -19,7 +19,7 @@ import {
 } from 'node:fs';
 import { open, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
@@ -343,6 +343,19 @@ export const GIT_TRACE_OFF: Readonly<Record<string, string>> = {
 };
 
 /**
+ * gh resolves a relative GH_CONFIG_DIR against its own cwd. Collector gh starts in a private
+ * work directory, so a relative stored-login path must be made absolute against the process
+ * cwd first. Undefined, empty and whitespace-only values keep the existing pass-through.
+ */
+export function storedGhConfigDir(
+  configDir: string | undefined,
+  cwd: string = process.cwd(),
+): string | undefined {
+  if (configDir === undefined || configDir.trim() === '') return configDir;
+  return isAbsolute(configDir) ? configDir : resolve(cwd, configDir);
+}
+
+/**
  * The minimal environment a collector child runs with. For nen and gh, PATH starts with the
  * private git binding so a `git` they run by name reaches the verified binary before any shim;
  * nen is never started without that binding (see `command`).
@@ -353,6 +366,7 @@ export function childEnvironment(
   env: ToolEnv = process.env,
   gitBinding: string | null = null,
   workDir: string | null = null,
+  cwd: string = process.cwd(),
 ): Record<string, string | undefined> {
   const git = tools.git;
   const bound = tool !== 'git' && gitBinding ? [gitBinding] : [];
@@ -375,7 +389,9 @@ export function childEnvironment(
           // sees the stored login. Without one it keeps the stored login, as before: the LAN
           // service has no token, and dropping GitHub data would be a regression.
           GH_CONFIG_DIR:
-            workDir && (env.GH_TOKEN || env.GITHUB_TOKEN) ? join(workDir, 'gh') : env.GH_CONFIG_DIR,
+            workDir && (env.GH_TOKEN || env.GITHUB_TOKEN)
+              ? join(workDir, 'gh')
+              : storedGhConfigDir(env.GH_CONFIG_DIR, cwd),
           GH_TOKEN: env.GH_TOKEN,
           GITHUB_TOKEN: env.GITHUB_TOKEN,
         }
