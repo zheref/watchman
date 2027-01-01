@@ -1,0 +1,1 @@
+- **Efforts shared ledger issues**: LAN viewers now receive a Nen ledger issue reference only when that same-repository issue is already present in the feed, matching how branch-numbered issue IDs are carried. A ledger number with no matching issue row is omitted.

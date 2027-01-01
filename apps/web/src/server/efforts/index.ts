@@ -190,10 +190,15 @@ export function shareEfforts(rows: Effort[]): Effort[] {
   const refLabel = (repository: string, ref: string) =>
     `branch ${refNumbers.get(refKey(repository, ref)) ?? 0}`;
   const issues = new Set(rows.flatMap((row) => (row.type === 'issue' ? [row.id] : [])));
-  /** A ledger issue reference survives only as a numeric issue of the row's own repository. */
+  /**
+   * A ledger issue reference survives only as a numeric issue of the row's own repository that
+   * is also present in this feed, matching how `branchIssueId` is carried.
+   */
   const ownIssue = (row: Effort, id: string | undefined) => {
     const prefix = `issue:${row.repository.toLowerCase()}:`;
-    return id?.startsWith(prefix) && /^[1-9]\d*$/.test(id.slice(prefix.length)) ? id : undefined;
+    return id?.startsWith(prefix) && /^[1-9]\d*$/.test(id.slice(prefix.length)) && issues.has(id)
+      ? id
+      : undefined;
   };
 
   return rows.map((row) => {
