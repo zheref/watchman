@@ -193,6 +193,29 @@ describe('flowView', () => {
     expect(out.flow.board.state).toBe('value');
     expect(out.flow).not.toHaveProperty('window');
     expect(out.flow.stale.length).toBeGreaterThan(0);
+    expect(out.flow.projects.every((p) => p.lifecycle_mode === 'production')).toBe(true);
+  });
+
+  it('returns each project’s resolved lifecycle_mode', () => {
+    const json = structuredClone(full) as typeof full & {
+      flow: { projects: { lifecycle_mode?: string }[] };
+    };
+    json.flow.projects[0]!.lifecycle_mode = 'mvp-solo';
+    json.flow.projects[1]!.lifecycle_mode = 'mvp-local';
+    json.flow.projects[2]!.lifecycle_mode = 'production';
+    const withModes = flowView(loaded(json), {}, NOW);
+    expect(flowOutputSchema.parse(withModes)).toEqual(withModes);
+    if (withModes.flow.state !== 'value') throw new Error('expected a value');
+    expect(withModes.flow.projects.map((p) => [p.project, p.lifecycle_mode])).toEqual([
+      ['Project Alpha', 'mvp-solo'],
+      ['Sample Orchard', 'mvp-local'],
+      ['Demo Lighthouse', 'production'],
+    ]);
+
+    const omitted = structuredClone(full) as typeof full;
+    const out = flowView(loaded(omitted), {}, NOW);
+    if (out.flow.state !== 'value') throw new Error('expected a value');
+    expect(out.flow.projects.every((p) => p.lifecycle_mode === 'production')).toBe(true);
   });
 
   it('narrows to one project, and does not split the board by project', () => {

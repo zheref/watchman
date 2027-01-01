@@ -157,6 +157,36 @@ describe('drill-downs', () => {
     expect(html).toContain('Open pull requests and issues per project');
     expect(html).toContain('Open items not updated recently');
     expect(html).toContain('Handoff board cards by state');
+    expect(html).toContain('Lifecycle');
+    expect(html).toContain('Kurapika (production)');
+  });
+
+  it('flow: Lifecycle column names Gon, Killua and Kurapika', async () => {
+    if (fullSnapshot.flow.state !== 'value') throw new Error('fixture');
+    const [alpha, orchard, lighthouse] = fullSnapshot.flow.projects;
+    state.data = fileData({
+      ...fullSnapshot,
+      flow: {
+        ...fullSnapshot.flow,
+        projects: [
+          { ...alpha!, lifecycle_mode: 'mvp-solo' },
+          { ...orchard!, lifecycle_mode: 'mvp-local' },
+          { ...lighthouse!, lifecycle_mode: 'production' },
+          {
+            project: 'Plain Repo',
+            open_prs: 0,
+            open_issues: 0,
+            source: 'synthetic-forge',
+            as_of: fullSnapshot.flow.as_of,
+          },
+        ],
+      },
+    });
+    const html = await render(FlowPage);
+    expect(html).toContain('Lifecycle');
+    expect(html).toContain('Gon (mvp-solo)');
+    expect(html).toContain('Killua (mvp-local)');
+    expect(html).toContain('Kurapika (production)');
   });
 
   it('spend: the month’s cost and each quota against its reset', async () => {

@@ -59,6 +59,38 @@ describe('flowDetail', () => {
     expect(detail.stale).toHaveLength(2);
     expect(detail.summary).toMatchObject({ done_this_week: 3, open_prs: 6 });
     expect(detail.board).toMatchObject({ state: 'value', total: 21 });
+    expect(detail.projects.every((p) => p.lifecycle === 'Kurapika (production)')).toBe(true);
+  });
+
+  it('labels each project lifecycle, defaulting an omitted mode to Kurapika', () => {
+    if (fullSnapshot.flow.state !== 'value') throw new Error('fixture');
+    const [alpha, orchard, lighthouse] = fullSnapshot.flow.projects;
+    const snapshot: Snapshot = {
+      ...fullSnapshot,
+      flow: {
+        ...fullSnapshot.flow,
+        projects: [
+          { ...alpha!, lifecycle_mode: 'mvp-solo' },
+          { ...orchard!, lifecycle_mode: 'mvp-local' },
+          { ...lighthouse!, lifecycle_mode: 'production' },
+          {
+            project: 'Plain Repo',
+            open_prs: 0,
+            open_issues: 0,
+            source: 'synthetic-forge',
+            as_of: fullSnapshot.flow.as_of,
+          },
+        ],
+      },
+    };
+    const detail = flowDetail(snapshot, now);
+    if (detail.state !== 'value') throw new Error('expected flow');
+    expect(detail.projects.map((p) => [p.project, p.lifecycle])).toEqual([
+      ['Project Alpha', 'Gon (mvp-solo)'],
+      ['Sample Orchard', 'Killua (mvp-local)'],
+      ['Demo Lighthouse', 'Kurapika (production)'],
+      ['Plain Repo', 'Kurapika (production)'],
+    ]);
   });
 
   it('is no data when the section is missing', () => {

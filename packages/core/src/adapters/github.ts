@@ -1,7 +1,13 @@
 import { z } from 'zod';
 import { weekBounds } from '../flow';
 import { noData } from '../provenance';
-import type { AttentionCandidate, FlowProject, WorkItem } from '../snapshot';
+import {
+  LIFECYCLE_MODES,
+  type AttentionCandidate,
+  type FlowProject,
+  type LifecycleMode,
+  type WorkItem,
+} from '../snapshot';
 import { HOUR_MS, toMillis } from '../time';
 import { PR_WAIT_THRESHOLD_HOURS } from '../attention';
 import { compileExclusions, isAlwaysExcluded, type RepoRef } from './exclusions';
@@ -12,9 +18,10 @@ import type { PartialSnapshot, SourceAdapter, SourceAdapterContext } from './sou
  * The GitHub adapter. It reads, through the `gh` CLI the owner is already signed in to, the
  * repositories one **personal account** owns — never an organisation's — and reports:
  *
- * - **Flow**: open PRs and issues per repository, plus the work items Flow derives throughput
- *   (merged PRs and completed issues this week against last) and stale items (open, untouched
- *   for more than three days) from.
+ * - **Flow**: open PRs and issues per repository, each repository's nen `lifecycle.mode` when
+ *   `nen/workflow.json` can be read, plus the work items Flow derives throughput (merged PRs and
+ *   completed issues this week against last) and stale items (open, untouched for more than three
+ *   days) from.
  * - **Attention**: open, non-draft PRs that have waited more than 48 hours, and PRs that request
  *   the owner's review. A PR's milestone due date becomes the candidate's deadline.
  *
@@ -94,6 +101,87 @@ function parse<T>(schema: z.ZodType<T>, value: unknown, what: string): T {
   return result.data;
 }
 
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+/** GitHub wraps contents-API base64; strip ASCII whitespace, then decode. Invalid input → undefined. */
+function decodeBase64(input: string): number[] | undefined {
+  const cleaned = input.replace(/[\t\n\r ]+/g, '');
+  if (cleaned.length === 0 || cleaned.length % 4 !== 0) return undefined;
+  const bytes: number[] = [];
+  for (let i = 0; i < cleaned.length; i += 4) {
+    const a = B64.indexOf(cleaned[i]!);
+    const b = B64.indexOf(cleaned[i + 1]!);
+    const cChar = cleaned[i + 2]!;
+    const dChar = cleaned[i + 3]!;
+    const padC = cChar === '=';
+    const padD = dChar === '=';
+    if (
+      a < 0 ||
+      b < 0 ||
+      (padC && !padD) ||
+      (!padC && B64.indexOf(cChar) < 0) ||
+      (!padD && B64.indexOf(dChar) < 0)
+    ) {
+      return undefined;
+    }
+    if ((padC || padD) && i + 4 !== cleaned.length) return undefined;
+    const c = padC ? 0 : B64.indexOf(cChar);
+    const d = padD ? 0 : B64.indexOf(dChar);
+    bytes.push((a << 2) | (b >> 4));
+    if (!padC) bytes.push(((b & 15) << 4) | (c >> 2));
+    if (!padD) bytes.push(((c & 3) << 6) | d);
+  }
+  return bytes;
+}
+
+/** UTF-8 decode; undefined when the bytes are not well-formed UTF-8. */
+function decodeUtf8(bytes: readonly number[]): string | undefined {
+  let out = '';
+  for (let i = 0; i < bytes.length;) {
+    const b0 = bytes[i]!;
+    if (b0 < 0x80) {
+      out += String.fromCharCode(b0);
+      i += 1;
+      continue;
+    }
+    let need = 0;
+    let code = 0;
+    if ((b0 & 0xe0) === 0xc0) {
+      need = 1;
+      code = b0 & 0x1f;
+    } else if ((b0 & 0xf0) === 0xe0) {
+      need = 2;
+      code = b0 & 0x0f;
+    } else if ((b0 & 0xf8) === 0xf0) {
+      need = 3;
+      code = b0 & 0x07;
+    } else return undefined;
+    if (i + need >= bytes.length) return undefined;
+    for (let j = 1; j <= need; j++) {
+      const bn = bytes[i + j]!;
+      if ((bn & 0xc0) !== 0x80) return undefined;
+      code = (code << 6) | (bn & 0x3f);
+    }
+    const min = need === 1 ? 0x80 : need === 2 ? 0x800 : 0x10000;
+    if (code < min || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return undefined;
+    out += String.fromCodePoint(code);
+    i += need + 1;
+  }
+  return out;
+}
+
+function isLifecycleMode(value: unknown): value is LifecycleMode {
+  return typeof value === 'string' && (LIFECYCLE_MODES as readonly string[]).includes(value);
+}
+
+const contentsFileSchema = z.object({
+  encoding: z.string().optional(),
+  content: z.string().optional(),
+});
+const workflowFileSchema = z.object({
+  lifecycle: z.object({ mode: z.unknown().optional() }).optional(),
+});
+
 /** Runs `task` over `items` with at most `limit` in flight; rejects on the first failure. */
 export async function mapPool<T, R>(
   items: readonly T[],
@@ -161,6 +249,35 @@ export function createGitHubAdapter(options: GitHubAdapterOptions): SourceAdapte
     return rows;
   }
 
+  /**
+   * Reads `nen/workflow.json` through the existing read-only `gh api` GET. A missing file, a 404,
+   * a non-JSON body, or a missing/unknown `lifecycle.mode` is omitted: Flow then treats the repo
+   * as production. Failures here never fail the rest of the repository read.
+   */
+  async function readLifecycleMode(full: string): Promise<LifecycleMode | undefined> {
+    try {
+      const raw = await ghJson(options.run, ['api', `repos/${full}/contents/nen/workflow.json`]);
+      const file = contentsFileSchema.safeParse(raw);
+      if (!file.success || file.data.content === undefined) return undefined;
+      if (file.data.encoding !== undefined && file.data.encoding !== 'base64') return undefined;
+      const bytes = decodeBase64(file.data.content);
+      if (bytes === undefined) return undefined;
+      const text = decodeUtf8(bytes);
+      if (text === undefined) return undefined;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text) as unknown;
+      } catch {
+        return undefined;
+      }
+      const workflow = workflowFileSchema.safeParse(parsed);
+      const mode = workflow.success ? workflow.data.lifecycle?.mode : undefined;
+      return isLifecycleMode(mode) ? mode : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   async function resolveOwner(): Promise<string> {
     const owner =
       options.owner ?? parse(userSchema, await ghJson(options.run, ['api', 'user']), 'user').login;
@@ -186,7 +303,7 @@ export function createGitHubAdapter(options: GitHubAdapterOptions): SourceAdapte
   ): Promise<RepoReport> {
     const full = `${repo.owner}/${repo.name}`;
     const date = searchDate(since);
-    const [openPrs, mergedPrs, openIssues, closedIssues] = await Promise.all([
+    const [openPrs, mergedPrs, openIssues, closedIssues, lifecycleMode] = await Promise.all([
       list(
         openPrSchema,
         listArgs(
@@ -228,6 +345,7 @@ export function createGitHubAdapter(options: GitHubAdapterOptions): SourceAdapte
             ),
             'closed issues',
           ),
+      readLifecycleMode(full),
     ]);
 
     const stamp = { source: GITHUB_SOURCE, as_of: asOf };
@@ -276,6 +394,7 @@ export function createGitHubAdapter(options: GitHubAdapterOptions): SourceAdapte
         // Counted after the exclusion, so a count never includes an item the snapshot dropped.
         open_prs: openPrs.filter(keep).length,
         open_issues: openIssues.filter(keep).length,
+        ...(lifecycleMode === undefined ? {} : { lifecycle_mode: lifecycleMode }),
         ...stamp,
       },
       items,

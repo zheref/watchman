@@ -1,4 +1,4 @@
-import type { FlowProject, WorkItem } from './snapshot';
+import type { FlowProject, LifecycleMode, WorkItem } from './snapshot';
 import { compareText } from './rank';
 import { DAY_MS, MINUTE_MS, toMillis } from './time';
 
@@ -113,4 +113,24 @@ export function flowTotals(projects: readonly FlowProject[]): FlowTotals {
     }),
     { open_prs: 0, open_issues: 0, projects: 0 },
   );
+}
+
+/** Mode Flow uses when a project omitted `lifecycle_mode` (older snapshots, unread workflow). */
+export const DEFAULT_LIFECYCLE_MODE: LifecycleMode = 'production';
+
+const LIFECYCLE_PERSONA: Record<LifecycleMode, string> = {
+  'mvp-solo': 'Gon',
+  'mvp-local': 'Killua',
+  production: 'Kurapika',
+};
+
+/** Resolves a project's mode: the recorded value, or `production` (Kurapika) when omitted. */
+export function resolveLifecycleMode(mode: LifecycleMode | undefined): LifecycleMode {
+  return mode ?? DEFAULT_LIFECYCLE_MODE;
+}
+
+/** Table label such as `Gon (mvp-solo)`, defaulting an omitted mode to Kurapika. */
+export function lifecycleLabel(mode: LifecycleMode | undefined): string {
+  const resolved = resolveLifecycleMode(mode);
+  return `${LIFECYCLE_PERSONA[resolved]} (${resolved})`;
 }
