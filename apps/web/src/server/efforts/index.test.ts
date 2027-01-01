@@ -673,13 +673,57 @@ describe('shared-viewer minimisation', () => {
       },
       {},
     )!;
-    const shared = combineEfforts([], [run, ledger], config, new Date(at), undefined, false);
+    const known = { ...base, id: `issue:${repo.slug}:1`, number: 1, updatedAt: at };
+    const shared = combineEfforts([known], [run, ledger], config, new Date(at), undefined, false);
     expect(JSON.stringify(shared)).not.toContain(codename);
     const issues = shared.flatMap((row) => row.assignments?.map(({ issueId }) => issueId) ?? []);
     expect(issues.filter(Boolean)).toEqual(['issue:example/watchman:1']);
     // Loopback keeps the owner's cross-repository reference.
-    const loopback = combineEfforts([], [run, ledger], config, new Date(at), undefined, true);
+    const loopback = combineEfforts([known], [run, ledger], config, new Date(at), undefined, true);
     expect(JSON.stringify(loopback)).toContain(`issue:${elsewhere}:5`);
+  });
+
+  it('keeps a ledger issueId only when that issue is present in the shared feed', () => {
+    const known = { ...base, id: `issue:${repo.slug}:1`, number: 1, updatedAt: at };
+    const matched = manifestEffort(repo, {
+      contract: 'nen.run/v1',
+      id: 'run-matched',
+      repo: repo.slug,
+      startedAt: old,
+      claims: [{ issue: `${repo.slug}#1`, at: old }],
+    })!;
+    const unmatched = manifestEffort(repo, {
+      contract: 'nen.run/v1',
+      id: 'run-unmatched',
+      repo: repo.slug,
+      startedAt: old,
+      claims: [{ issue: `${repo.slug}#99`, at: old }],
+    })!;
+    const shared = combineEfforts(
+      [known],
+      [matched, unmatched],
+      config,
+      new Date(at),
+      undefined,
+      false,
+    );
+    const sharedIds = shared.flatMap((row) => row.assignments?.map(({ issueId }) => issueId) ?? []);
+    expect(sharedIds.filter(Boolean)).toEqual([known.id]);
+    expect(JSON.stringify(shared)).not.toContain('issue:example/watchman:99');
+
+    // Loopback still carries the owner's ledger reference even without a matching issue row.
+    const loopback = combineEfforts(
+      [known],
+      [matched, unmatched],
+      config,
+      new Date(at),
+      undefined,
+      true,
+    );
+    const loopbackIds = loopback.flatMap(
+      (row) => row.assignments?.map(({ issueId }) => issueId) ?? [],
+    );
+    expect(loopbackIds.filter(Boolean).sort()).toEqual([known.id, 'issue:example/watchman:99']);
   });
 
   it('keeps branch-numbered issue grouping after branch names become labels', () => {
