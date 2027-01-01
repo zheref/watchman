@@ -79,9 +79,11 @@ describe('collector child processes', () => {
 
   it('pins every transport off for direct git reads and for git nested under nen', async () => {
     const checkout = scratch();
+    vi.stubEnv('GIT_ALLOW_PROTOCOL', 'watchmanprobe');
     await command('git', ['config', '--get', 'remote.origin.url'], checkout);
     await command('nen', ['phase', 'list', '--repo', checkout, '--json']);
-    const [git, nen] = calls;
+    await command('gh', QUERY, checkout);
+    const [git, nen, gh] = calls;
     // A direct git read still runs in its checkout, with every protocol refused on the argv…
     expect(git?.options.cwd).toBe(checkout);
     for (const transport of TRANSPORTS) {
@@ -92,10 +94,12 @@ describe('collector child processes', () => {
     expect(git?.args).toContain('protocol.allow=never');
     expect(git?.args.slice(-3)).toEqual(['config', '--get', 'remote.origin.url']);
     // …and in the GIT_CONFIG_* environment every nested git inherits.
-    for (const call of [git, nen]) {
+    for (const call of [git, nen, gh]) {
       const config = pinned(call?.options.env);
       for (const transport of TRANSPORTS)
         expect(config).toContainEqual([`protocol.${transport}.allow`, 'never']);
+      // Empty whitelist: custom helpers stay denied even if the parent allowed one.
+      expect(call?.options.env?.GIT_ALLOW_PROTOCOL).toBe('');
     }
     expect(nen?.options.env?.GIT_NO_LAZY_FETCH).toBe('1');
   });
